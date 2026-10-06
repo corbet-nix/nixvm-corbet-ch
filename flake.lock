@@ -71,17 +71,17 @@
         "system-manager": "system-manager"
       },
       "locked": {
+        "allRefs": true,
         "lastModified": 1785787403,
         "narHash": "sha256-6wj8qYt9Hu/Frycwxd/gbSlxLFNtgZJxqS7o20bWjcU=",
-        "owner": "corbet-nix",
-        "repo": "nixhost-corbet-ch",
         "rev": "f4eea9307026c5ee6d1249b6c0f8b5b890b7e2c3",
-        "type": "github"
+        "type": "git",
+        "url": "https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git"
       },
       "original": {
-        "owner": "corbet-nix",
-        "repo": "nixhost-corbet-ch",
-        "type": "github"
+        "allRefs": true,
+        "type": "git",
+        "url": "https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git"
       }
     },
     "nixpkgs": {
