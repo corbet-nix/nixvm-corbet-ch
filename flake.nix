@@ -21,10 +21,18 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, nixhost }:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      nixhost,
+    }:
     let
       lib = nixpkgs.lib;
-      systems = [ "x86_64-linux" "aarch64-linux" ];
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
       forAllSystems = f: lib.genAttrs systems f;
     in
     {
@@ -43,7 +51,12 @@
       # `{ lib, config, ... }`; nothing about consuming it changes.
       nixosModules.guests = import ./modules/guests { inherit (nixhost.lib) probeFact; };
 
-      nixosModules.default = { imports = [ self.nixosModules.vm-host self.nixosModules.guests ]; };
+      nixosModules.default = {
+        imports = [
+          self.nixosModules.vm-host
+          self.nixosModules.guests
+        ];
+      };
 
       # The SAME hypervisor stance on a distro host managed by system-manager. Not a reduced
       # NixOS module: it is the other delivery of the one policy file, and it sets nothing that
@@ -83,22 +96,25 @@
       # the TARGET platform's package set (so the architecture-selection checks really do see an
       # aarch64 host's own QEMU targets), and the marker derivation takes the BUILD platform's.
       # One x86_64 runner now genuinely proves both targets, which `--all-systems` never did.
-      checks = forAllSystems (buildSystem:
-        lib.listToAttrs (map
-          (target: {
+      checks = forAllSystems (
+        buildSystem:
+        lib.listToAttrs (
+          map (target: {
             name = if target == buildSystem then "eval-tests" else "eval-tests-${target}";
-            value = (import ./checks {
-              buildPkgs = nixpkgs.legacyPackages.${buildSystem};
-              pkgs = nixpkgs.legacyPackages.${target};
-              system = target;
-              inherit lib;
-              vmHostModule = self.nixosModules.vm-host;
-              guestsModule = self.nixosModules.guests;
-              archModule = self.systemManagerModules.vm-host;
-            }).eval-tests;
-          })
-          systems));
+            value =
+              (import ./checks {
+                buildPkgs = nixpkgs.legacyPackages.${buildSystem};
+                pkgs = nixpkgs.legacyPackages.${target};
+                system = target;
+                inherit lib;
+                vmHostModule = self.nixosModules.vm-host;
+                guestsModule = self.nixosModules.guests;
+                archModule = self.systemManagerModules.vm-host;
+              }).eval-tests;
+          }) systems
+        )
+      );
 
-      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixpkgs-fmt);
+      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-rfc-style);
     };
 }

@@ -27,20 +27,24 @@
 { lib }:
 rec {
   # Official-repo pacman names. `aur = true` entries are held back for `aurPackages` below.
-  archPackages = selected:
-    lib.unique (map (t: t.arch)
-      (lib.filter (t: (t.arch or null) != null && !(t.aur or false)) selected));
+  archPackages =
+    selected:
+    lib.unique (
+      map (t: t.arch) (lib.filter (t: (t.arch or null) != null && !(t.aur or false)) selected)
+    );
 
-  aurPackages = selected:
-    lib.unique (map (t: t.arch)
-      (lib.filter (t: (t.arch or null) != null && (t.aur or false)) selected));
+  aurPackages =
+    selected:
+    lib.unique (
+      map (t: t.arch) (lib.filter (t: (t.arch or null) != null && (t.aur or false)) selected)
+    );
 
   # Entries with no Arch package at all -- official repo OR AUR. These are the ONLY ones an Arch
   # host may install from nixpkgs, because they are the only ones where no distro copy exists to
   # shadow or be shadowed by. Gated on the missing `arch` field and nothing else: which other
   # channels an entry happens to carry says nothing about whether Arch can install it.
-  unavailableOnArch = selected:
-    lib.unique (map (t: t.name) (lib.filter (t: (t.arch or null) == null) selected));
+  unavailableOnArch =
+    selected: lib.unique (map (t: t.name) (lib.filter (t: (t.arch or null) == null) selected));
 
   # The nixpkgs attribute names the NixOS backend puts in `environment.systemPackages`.
   #
@@ -48,14 +52,19 @@ rec {
   # package for at all (every `architectures` row). `viaLibvirtd` is an entry nixpkgs DOES have and
   # that NixOS must nevertheless not install this way, because `virtualisation.libvirtd` is
   # already delivering it -- see this file's header.
-  nixpkgsPackages = selected:
-    lib.unique (map (t: t.nixpkgs)
-      (lib.filter (t: (t.nixpkgs or null) != null && !(t.viaLibvirtd or false)) selected));
+  nixpkgsPackages =
+    selected:
+    lib.unique (
+      map (t: t.nixpkgs) (
+        lib.filter (t: (t.nixpkgs or null) != null && !(t.viaLibvirtd or false)) selected
+      )
+    );
 
   # The `--target-list=` QEMU is configured with, de-duplicated: several catalogue keys can
   # legitimately name the same target, and the native targets are always present regardless of
   # what was selected.
-  qemuTargets = nativeTargets: selected:
+  qemuTargets =
+    nativeTargets: selected:
     lib.unique (nativeTargets ++ lib.concatMap (a: a.qemuTargets or [ ]) selected);
 
   # ── Remote libvirtd connections ─────────────────────────────────────────────────────────────
@@ -71,7 +80,8 @@ rec {
   # with `--sysconfdir=/var/lib` (so `/var/lib/libvirt/libvirt.conf`, which is also why the NixOS
   # libvirtd module copies its generated `qemu.conf` there rather than into `/etc`). Each backend
   # supplies its own path; this function only produces the text.
-  aliasFileText = remotes:
+  aliasFileText =
+    remotes:
     let
       names = lib.attrNames remotes;
       line = name: "  \"${name}=${remotes.${name}.uri}\",";

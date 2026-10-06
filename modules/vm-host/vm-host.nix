@@ -93,23 +93,25 @@ let
     };
   };
 
-  remoteType = lib.types.submodule ({ name, ... }: {
-    options.uri = lib.mkOption {
-      type = lib.types.str;
-      example = "qemu+ssh://root@vmhost.example/system";
-      description = ''
-        The libvirt connection URI this alias resolves to. NO DEFAULT: which host, which
-        transport and which user is a deployment fact, and this repo is public -- a guessed
-        default here would either be wrong or would be someone's hostname.
+  remoteType = lib.types.submodule (
+    { name, ... }: {
+      options.uri = lib.mkOption {
+        type = lib.types.str;
+        example = "qemu+ssh://root@vmhost.example/system";
+        description = ''
+          The libvirt connection URI this alias resolves to. NO DEFAULT: which host, which
+          transport and which user is a deployment fact, and this repo is public -- a guessed
+          default here would either be wrong or would be someone's hostname.
 
-        Reaching a remote libvirtd needs NO extra package on either end. The client side is
-        `virsh`/`virt-manager`, which the `enable` stance and `tools` already provide; the
-        `qemu+ssh://` transport is an ordinary SSH connection that runs `virt-ssh-helper` on the
-        REMOTE, and that binary ships inside libvirt itself on both planes. So this is
-        configuration, not installation -- which is why it is a URI here and not a package list.
-      '';
-    };
-  });
+          Reaching a remote libvirtd needs NO extra package on either end. The client side is
+          `virsh`/`virt-manager`, which the `enable` stance and `tools` already provide; the
+          `qemu+ssh://` transport is an ordinary SSH connection that runs `virt-ssh-helper` on the
+          REMOTE, and that binary ships inside libvirt itself on both planes. So this is
+          configuration, not installation -- which is why it is a URI here and not a package list.
+        '';
+      };
+    }
+  );
 in
 {
   options.nixvm.host = {
@@ -153,7 +155,12 @@ in
     tools = lib.mkOption {
       type = lib.types.listOf (lib.types.enum (lib.attrNames cat.tools));
       default = [ ];
-      example = [ "manager" "viewer" "images" "cloudInit" ];
+      example = [
+        "manager"
+        "viewer"
+        "images"
+        "cloudInit"
+      ];
       description = ''
         Optional virtualisation tooling to install. Available: ${lib.concatStringsSep ", " (lib.attrNames cat.tools)}
         -- see lib/toolchain.nix for what each one is and why it is a separate entry.
@@ -187,7 +194,9 @@ in
     remotes = lib.mkOption {
       type = lib.types.attrsOf remoteType;
       default = { };
-      example = { vmhost.uri = "qemu+ssh://root@vmhost.example/system"; };
+      example = {
+        vmhost.uri = "qemu+ssh://root@vmhost.example/system";
+      };
       description = ''
         Remote libvirtd instances this host can address by a short name, rendered as libvirt's
         own `uri_aliases` so `virsh -c <name>`, virt-manager and virt-viewer all resolve the same
@@ -306,8 +315,9 @@ in
       # Plane-neutral only. Anything that needs to read `fileSystems`, `pkgs`, or a NixOS option
       # lives in ./nixos.nix -- an assertion this file cannot evaluate on both planes is an
       # assertion that would make the Arch backend fail to evaluate at all.
-      lib.concatMap
-        (name: lib.optional (!(resolve.aliasNameOk name)) {
+      lib.concatMap (
+        name:
+        lib.optional (!(resolve.aliasNameOk name)) {
           assertion = false;
           message = ''
             nixvm.host.remotes.${name}: an alias name must match [a-zA-Z0-9_-]+. libvirt does not
@@ -315,10 +325,11 @@ in
             resolves whatever prefix it found, so "${name}" would silently address the wrong
             thing (or nothing) with no error to search for. Rename the alias.
           '';
-        })
-        (lib.attrNames cfg.remotes)
-      ++ lib.concatMap
-        (name: lib.optional (!(resolve.uriOk cfg.remotes.${name}.uri)) {
+        }
+      ) (lib.attrNames cfg.remotes)
+      ++ lib.concatMap (
+        name:
+        lib.optional (!(resolve.uriOk cfg.remotes.${name}.uri)) {
           assertion = false;
           message = ''
             nixvm.host.remotes.${name}.uri contains a double quote or a newline. Neither can
@@ -326,7 +337,7 @@ in
             the generated uri_aliases file -- producing a config libvirt parses differently than
             it reads here.
           '';
-        })
-        (lib.attrNames cfg.remotes);
+        }
+      ) (lib.attrNames cfg.remotes);
   };
 }

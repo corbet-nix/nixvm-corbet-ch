@@ -46,7 +46,12 @@
 # ad-hoc guests it created by hand -- which is the whole shape this plane exists for -- and
 # declaring persistent guests there is a capability that has not been built, rather than one that
 # was suppressed.
-{ lib, config, pkgs, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixvm.host;
@@ -70,8 +75,9 @@ in
 
   config = lib.mkMerge [
     (lib.mkIf cfg.enable {
-      environment.systemPackages =
-        map (t: lib.getAttrFromPath (path t.nixpkgs) pkgs) (lib.filter resolves nixpkgsOnly);
+      environment.systemPackages = map (t: lib.getAttrFromPath (path t.nixpkgs) pkgs) (
+        lib.filter resolves nixpkgsOnly
+      );
 
       assertions = [
         {
@@ -97,14 +103,13 @@ in
         pools = cfg.storagePools;
       };
 
-      warnings = lib.optional (zvolBackedPools != [ ])
-        ''
-          nixvm.host.storagePools.{${lib.concatStringsSep ", " zvolBackedPools}} set zvolBacked =
-          true, but this is the system-manager plane, which has no `fileSystems` option for the
-          "nossd" check to read. The check has NOT run. The hazard is real regardless of which
-          configuration system is in charge -- see docs/gotchas.md -- so verify by hand that the
-          btrfs filesystem backing each of those pools is mounted with "nossd".
-        '';
+      warnings = lib.optional (zvolBackedPools != [ ]) ''
+        nixvm.host.storagePools.{${lib.concatStringsSep ", " zvolBackedPools}} set zvolBacked =
+        true, but this is the system-manager plane, which has no `fileSystems` option for the
+        "nossd" check to read. The check has NOT run. The hazard is real regardless of which
+        configuration system is in charge -- see docs/gotchas.md -- so verify by hand that the
+        btrfs filesystem backing each of those pools is mounted with "nossd".
+      '';
     })
 
     (lib.mkIf (cfg.remotes != { }) {

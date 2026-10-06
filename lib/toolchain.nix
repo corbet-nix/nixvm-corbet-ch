@@ -55,7 +55,11 @@
   # offering them as choices would only offer the choice of a broken hypervisor.
   daemon = {
     # The daemon and its client (`virsh`) -- the whole point of the module.
-    libvirt = { arch = "libvirt"; nixpkgs = "libvirt"; viaLibvirtd = true; };
+    libvirt = {
+      arch = "libvirt";
+      nixpkgs = "libvirt";
+      viaLibvirtd = true;
+    };
 
     # The hypervisor itself, x86-64 only, and the one row where the two channels differ by
     # PACKAGING MODEL rather than by spelling.
@@ -74,12 +78,20 @@
     # `--target-list=i386-softmmu,x86_64-softmmu` -- while the top-level `qemu` leaves
     # `hostCpuTargets` at null, which configures EVERY target and is the nixpkgs equivalent of
     # `qemu-full`. `qemu_kvm` is also a stock attribute, so it has a binary cache behind it.
-    qemu = { arch = "qemu-desktop"; nixpkgs = "qemu_kvm"; viaLibvirtd = true; };
+    qemu = {
+      arch = "qemu-desktop";
+      nixpkgs = "qemu_kvm";
+      viaLibvirtd = true;
+    };
 
     # The TPM emulator. Part of the stance rather than per-guest: an unused emulator binary costs
     # an inode, while a guest whose OS gates its install on a TPM (Windows 11) and finds none
     # costs an afternoon.
-    swtpm = { arch = "swtpm"; nixpkgs = "swtpm"; viaLibvirtd = true; };
+    swtpm = {
+      arch = "swtpm";
+      nixpkgs = "swtpm";
+      viaLibvirtd = true;
+    };
 
     # DHCP and DNS for libvirt's OWN default NAT network -- the network a host with no bridge has,
     # which is exactly the host this module's Arch plane exists for. libvirt shells out to
@@ -96,7 +108,11 @@
     # the whole pacman transaction on "target not found", taking every other package in the same
     # converge with it. It is also a firewall package, which is another namespace's subject
     # entirely. Treat it as a precondition of the plane, not a claim this module makes.
-    dnsmasq = { arch = "dnsmasq"; nixpkgs = "dnsmasq"; viaLibvirtd = true; };
+    dnsmasq = {
+      arch = "dnsmasq";
+      nixpkgs = "dnsmasq";
+      viaLibvirtd = true;
+    };
   };
 
   # ── Optional tooling: `nixvm.host.tools` selects from these by key ──────────────────────────
@@ -107,19 +123,28 @@
     # The GUI. This is what makes "I am out and about and need a little VM" a five-minute job
     # rather than a hand-written domain XML document: pick an ISO or a cloud image, click
     # through, done. Earns its place on any host with a session; pure ballast on one without.
-    manager = { arch = "virt-manager"; nixpkgs = "virt-manager"; };
+    manager = {
+      arch = "virt-manager";
+      nixpkgs = "virt-manager";
+    };
 
     # The same capability from a script: `virt-install --osinfo ... --cloud-init ...`. A separate
     # entry from `manager` because the split is real on Arch (`virt-install` is its own package)
     # even though nixpkgs ships both binaries out of one derivation -- which is why both rows
     # name the same nixpkgs attribute and the resolution de-duplicates rather than installing it
     # twice.
-    installer = { arch = "virt-install"; nixpkgs = "virt-manager"; };
+    installer = {
+      arch = "virt-install";
+      nixpkgs = "virt-manager";
+    };
 
     # The standalone console (`virt-viewer`, `remote-viewer`). virt-manager embeds a viewer, so
     # this is not simply a subset: it is how you open ONE guest's console -- including a guest on
     # a REMOTE libvirtd, straight from a URI -- without running the manager UI at all.
-    viewer = { arch = "virt-viewer"; nixpkgs = "virt-viewer"; };
+    viewer = {
+      arch = "virt-viewer";
+      nixpkgs = "virt-viewer";
+    };
 
     # libguestfs's tool set: `virt-customize`, `virt-sysprep`, `guestfish`. Edit a downloaded
     # cloud image's contents -- set a password, inject an SSH key, install a package -- WITHOUT
@@ -147,19 +172,28 @@
     #
     # So the same selection is a rounding error on a distro host and a real decision on a NixOS
     # one. Stated here rather than left for a consumer to discover after a deploy.
-    images = { arch = "guestfs-tools"; nixpkgs = "guestfs-tools"; };
+    images = {
+      arch = "guestfs-tools";
+      nixpkgs = "guestfs-tools";
+    };
 
     # `cloud-localds`: builds the NoCloud seed ISO a cloud image reads its user-data from. The
     # missing half of the above -- a cloud image with no seed boots to a login prompt whose
     # credentials nobody knows, which is the single most common way this workflow wastes an hour.
-    cloudInit = { arch = "cloud-image-utils"; nixpkgs = "cloud-utils"; };
+    cloudInit = {
+      arch = "cloud-image-utils";
+      nixpkgs = "cloud-utils";
+    };
 
     # The OS metadata database `virt-install --osinfo` and virt-manager consult to pick per-guest
     # defaults (firmware, disk bus, NIC model, driver hints). Without it both fall back to
     # generic defaults and a Windows guest in particular gets choices that work badly or not at
     # all. Small, and it is the difference between the tooling knowing what you are installing
     # and guessing.
-    osinfo = { arch = "osinfo-db"; nixpkgs = "osinfo-db"; };
+    osinfo = {
+      arch = "osinfo-db";
+      nixpkgs = "osinfo-db";
+    };
   };
 
   # ── Foreign guest architectures ─────────────────────────────────────────────────────────────
@@ -179,23 +213,136 @@
   # The host's OWN architecture is never in this table: it is always built, on both planes, and is
   # not something a host should be able to switch off.
   architectures = {
-    aarch64 = { arch = "qemu-system-aarch64"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "aarch64-softmmu" ]; };
-    alpha = { arch = "qemu-system-alpha"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "alpha-softmmu" ]; };
-    arm = { arch = "qemu-system-arm"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "arm-softmmu" ]; };
-    avr = { arch = "qemu-system-avr"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "avr-softmmu" ]; };
-    hppa = { arch = "qemu-system-hppa"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "hppa-softmmu" ]; };
-    loongarch64 = { arch = "qemu-system-loongarch64"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "loongarch64-softmmu" ]; };
-    m68k = { arch = "qemu-system-m68k"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "m68k-softmmu" ]; };
-    microblaze = { arch = "qemu-system-microblaze"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "microblaze-softmmu" "microblazeel-softmmu" ]; };
-    mips = { arch = "qemu-system-mips"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "mips-softmmu" "mipsel-softmmu" "mips64-softmmu" "mips64el-softmmu" ]; };
-    or1k = { arch = "qemu-system-or1k"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "or1k-softmmu" ]; };
-    ppc = { arch = "qemu-system-ppc"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "ppc-softmmu" "ppc64-softmmu" ]; };
-    riscv = { arch = "qemu-system-riscv"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "riscv32-softmmu" "riscv64-softmmu" ]; };
-    rx = { arch = "qemu-system-rx"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "rx-softmmu" ]; };
-    s390x = { arch = "qemu-system-s390x"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "s390x-softmmu" ]; };
-    sh4 = { arch = "qemu-system-sh4"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "sh4-softmmu" "sh4eb-softmmu" ]; };
-    sparc = { arch = "qemu-system-sparc"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "sparc-softmmu" "sparc64-softmmu" ]; };
-    tricore = { arch = "qemu-system-tricore"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "tricore-softmmu" ]; };
-    xtensa = { arch = "qemu-system-xtensa"; nixpkgs = null; viaLibvirtd = true; qemuTargets = [ "xtensa-softmmu" "xtensaeb-softmmu" ]; };
+    aarch64 = {
+      arch = "qemu-system-aarch64";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "aarch64-softmmu" ];
+    };
+    alpha = {
+      arch = "qemu-system-alpha";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "alpha-softmmu" ];
+    };
+    arm = {
+      arch = "qemu-system-arm";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "arm-softmmu" ];
+    };
+    avr = {
+      arch = "qemu-system-avr";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "avr-softmmu" ];
+    };
+    hppa = {
+      arch = "qemu-system-hppa";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "hppa-softmmu" ];
+    };
+    loongarch64 = {
+      arch = "qemu-system-loongarch64";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "loongarch64-softmmu" ];
+    };
+    m68k = {
+      arch = "qemu-system-m68k";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "m68k-softmmu" ];
+    };
+    microblaze = {
+      arch = "qemu-system-microblaze";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [
+        "microblaze-softmmu"
+        "microblazeel-softmmu"
+      ];
+    };
+    mips = {
+      arch = "qemu-system-mips";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [
+        "mips-softmmu"
+        "mipsel-softmmu"
+        "mips64-softmmu"
+        "mips64el-softmmu"
+      ];
+    };
+    or1k = {
+      arch = "qemu-system-or1k";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "or1k-softmmu" ];
+    };
+    ppc = {
+      arch = "qemu-system-ppc";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [
+        "ppc-softmmu"
+        "ppc64-softmmu"
+      ];
+    };
+    riscv = {
+      arch = "qemu-system-riscv";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [
+        "riscv32-softmmu"
+        "riscv64-softmmu"
+      ];
+    };
+    rx = {
+      arch = "qemu-system-rx";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "rx-softmmu" ];
+    };
+    s390x = {
+      arch = "qemu-system-s390x";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "s390x-softmmu" ];
+    };
+    sh4 = {
+      arch = "qemu-system-sh4";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [
+        "sh4-softmmu"
+        "sh4eb-softmmu"
+      ];
+    };
+    sparc = {
+      arch = "qemu-system-sparc";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [
+        "sparc-softmmu"
+        "sparc64-softmmu"
+      ];
+    };
+    tricore = {
+      arch = "qemu-system-tricore";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [ "tricore-softmmu" ];
+    };
+    xtensa = {
+      arch = "qemu-system-xtensa";
+      nixpkgs = null;
+      viaLibvirtd = true;
+      qemuTargets = [
+        "xtensa-softmmu"
+        "xtensaeb-softmmu"
+      ];
+    };
   };
 }

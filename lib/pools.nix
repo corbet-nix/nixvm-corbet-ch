@@ -14,23 +14,22 @@
   # the same name UPDATES the definition rather than erroring, `|| true` covers "pool already
   # started" / "already autostarted" so a repeat run never fails the unit, and nothing here ever
   # touches a pool's CONTENTS -- only its libvirt-level definition.
-  mkPoolUnits = { virsh, pools }:
-    lib.mapAttrs'
-      (name: pool: {
-        name = "nixvm-pool-${name}-apply";
-        value = {
-          description = "Declare and keep applied the nixvm storage pool '${name}'";
-          after = [ "libvirtd.service" ];
-          requires = [ "libvirtd.service" ];
-          wantedBy = [ "multi-user.target" ];
-          serviceConfig.Type = "oneshot";
-          script = ''
-            ${virsh} pool-define-as --name '${name}' dir --target '${pool.path}' || true
-            ${virsh} pool-build '${name}' --overwrite || true
-            ${virsh} pool-start '${name}' || true
-            ${virsh} pool-autostart '${name}' ${if pool.autostart then "" else "--disable"}
-          '';
-        };
-      })
-      pools;
+  mkPoolUnits =
+    { virsh, pools }:
+    lib.mapAttrs' (name: pool: {
+      name = "nixvm-pool-${name}-apply";
+      value = {
+        description = "Declare and keep applied the nixvm storage pool '${name}'";
+        after = [ "libvirtd.service" ];
+        requires = [ "libvirtd.service" ];
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.Type = "oneshot";
+        script = ''
+          ${virsh} pool-define-as --name '${name}' dir --target '${pool.path}' || true
+          ${virsh} pool-build '${name}' --overwrite || true
+          ${virsh} pool-start '${name}' || true
+          ${virsh} pool-autostart '${name}' ${if pool.autostart then "" else "--disable"}
+        '';
+      };
+    }) pools;
 }

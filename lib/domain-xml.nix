@@ -23,20 +23,24 @@
 let
   esc = lib.escapeXML;
 
-  diskEntry = devName: disk:
-    if disk.sourceType == "zvol" then ''
-      <disk type='block' device='disk'>
-        <driver name='qemu' type='raw' cache='none' io='native'/>
-        <source dev='${esc disk.source}'/>
-        <target dev='${esc devName}' bus='${esc disk.bus}'/>
-      </disk>
-    '' else ''
-      <disk type='file' device='disk'>
-        <driver name='qemu' type='qcow2' cache='none'/>
-        <source file='${esc disk.source}'/>
-        <target dev='${esc devName}' bus='${esc disk.bus}'/>
-      </disk>
-    '';
+  diskEntry =
+    devName: disk:
+    if disk.sourceType == "zvol" then
+      ''
+        <disk type='block' device='disk'>
+          <driver name='qemu' type='raw' cache='none' io='native'/>
+          <source dev='${esc disk.source}'/>
+          <target dev='${esc devName}' bus='${esc disk.bus}'/>
+        </disk>
+      ''
+    else
+      ''
+        <disk type='file' device='disk'>
+          <driver name='qemu' type='qcow2' cache='none'/>
+          <source file='${esc disk.source}'/>
+          <target dev='${esc devName}' bus='${esc disk.bus}'/>
+        </disk>
+      '';
 
   macLine = mac: lib.optionalString (mac != null) "<mac address='${esc mac}'/>\n";
 
@@ -49,25 +53,29 @@ let
   # caller in modules/guests/default.nix guarantees it is never `null` by the time it reaches
   # here (an eval-safety placeholder standing in until that module's own assertions stop the
   # build for real).
-  vcpuLine = cores: lib.optionalString (cores != null)
-    "<vcpu placement='static'>${toString cores}</vcpu>\n  ";
+  vcpuLine =
+    cores: lib.optionalString (cores != null) "<vcpu placement='static'>${toString cores}</vcpu>\n  ";
 
   # No GPU passthrough anywhere in this template, on purpose -- see modules/guests'
   # own SCOPE block for why. tpm-crb + the "2.0" backend version is what a guest
   # OS that gates its own install on a TPM (Windows 11 being the concrete case
   # this repo was built against) actually looks for.
-  tpmBlock = enable: lib.optionalString enable ''
-    <tpm model='tpm-crb'>
-      <backend type='emulator' version='2.0'/>
-    </tpm>
-  '';
+  tpmBlock =
+    enable:
+    lib.optionalString enable ''
+      <tpm model='tpm-crb'>
+        <backend type='emulator' version='2.0'/>
+      </tpm>
+    '';
 
   # Loopback-only by construction (see the option doc): this is a fallback
   # console for installing the guest OS and configuring its OWN remote-access
   # story (RDP or otherwise) -- never the guest's ongoing remote-access path.
-  graphicsBlock = g: lib.optionalString g.enable ''
-    <graphics type='${esc g.type}' listen='${esc g.listenAddress}' autoport='yes'/>
-  '';
+  graphicsBlock =
+    g:
+    lib.optionalString g.enable ''
+      <graphics type='${esc g.type}' listen='${esc g.listenAddress}' autoport='yes'/>
+    '';
 
   # libvirt's own firmware auto-select syntax (`<os firmware='efi'>`) -- this
   # avoids hand-pointing at an OVMF_CODE/OVMF_VARS pair ourselves, which is a
@@ -75,7 +83,12 @@ let
   osFirmwareAttr = firmware: lib.optionalString (firmware == "uefi") " firmware='efi'";
 in
 {
-  mkDomainXML = { name, guest, bridge }:
+  mkDomainXML =
+    {
+      name,
+      guest,
+      bridge,
+    }:
     ''
       <domain type='kvm'>
         <name>${esc name}</name>

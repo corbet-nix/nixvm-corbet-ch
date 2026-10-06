@@ -111,6 +111,12 @@ exactly (`vm-host` / `guests`) for a different substrate. They compose on the sa
 host without either one depending on the other — a host can run k3s, host VMs, both,
 or neither.
 
+**Substrate split.** libvirt/QEMU here is one of five peer substrates: nixvm owns
+the hypervisor host stance plus guest definitions as data (`nixvm.host`,
+`nixvm.guests`; define/autostart only, never power state). Single-host containers
+live in nixpods, nixdocker, and nixlxc; cluster workloads live in nixk3s;
+ephemeral test VMs live in nixtest; none owns another.
+
 ## What ships
 
 - **`vm-host`** (`nixosModules.vm-host`, `systemManagerModules.vm-host`) — the hypervisor

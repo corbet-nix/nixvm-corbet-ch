@@ -23,13 +23,24 @@
   # that only cares about the ram/cpu envelope doesn't also have to restate `kind` every time.
   hostEnvStub = { ... }: {
     options.nixhost.environments = lib.mkOption {
-      type = lib.types.attrsOf (lib.types.submodule {
-        options = {
-          kind = lib.mkOption { type = lib.types.str; default = "vm"; };
-          resources.ram.limitMiB = lib.mkOption { type = lib.types.nullOr lib.types.ints.positive; default = null; };
-          resources.cpu.quotaCores = lib.mkOption { type = lib.types.nullOr (lib.types.either lib.types.int lib.types.float); default = null; };
-        };
-      });
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            kind = lib.mkOption {
+              type = lib.types.str;
+              default = "vm";
+            };
+            resources.ram.limitMiB = lib.mkOption {
+              type = lib.types.nullOr lib.types.ints.positive;
+              default = null;
+            };
+            resources.cpu.quotaCores = lib.mkOption {
+              type = lib.types.nullOr (lib.types.either lib.types.int lib.types.float);
+              default = null;
+            };
+          };
+        }
+      );
       default = { };
     };
   };
@@ -67,20 +78,40 @@
       };
 
       environment.etc = lib.mkOption {
-        type = lib.types.attrsOf (lib.types.submodule {
-          options = {
-            text = lib.mkOption { type = lib.types.nullOr lib.types.lines; default = null; };
-            mode = lib.mkOption { type = lib.types.str; default = "symlink"; };
-          };
-        });
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              text = lib.mkOption {
+                type = lib.types.nullOr lib.types.lines;
+                default = null;
+              };
+              mode = lib.mkOption {
+                type = lib.types.str;
+                default = "symlink";
+              };
+            };
+          }
+        );
         default = { };
       };
 
-      systemd.services = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = { }; };
-      systemd.tmpfiles.rules = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
+      systemd.services = lib.mkOption {
+        type = lib.types.attrsOf lib.types.anything;
+        default = { };
+      };
+      systemd.tmpfiles.rules = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+      };
 
-      assertions = lib.mkOption { type = lib.types.listOf lib.types.unspecified; default = [ ]; };
-      warnings = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
+      assertions = lib.mkOption {
+        type = lib.types.listOf lib.types.unspecified;
+        default = [ ];
+      };
+      warnings = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+      };
     };
   };
 
