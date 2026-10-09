@@ -75,7 +75,7 @@
         "lastModified": 1791309975,
         "narHash": "sha256-mRG2l0GAfHA8QRN4ngYf9Jj3NZlkcz2m1PDCEY8myzE=",
         "ref": "refs/heads/main",
-        "rev": "d45ccf7a3f5b7dc4ceda0ba13ef96e12d18ce4fa",
+        "rev": "d46bcdc6f10f7aa4bfce8ab2ab23c292ea00fca4",
         "revCount": 30,
         "type": "git",
         "url": "https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git"
