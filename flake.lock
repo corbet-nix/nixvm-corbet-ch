@@ -71,7 +71,6 @@
         "system-manager": "system-manager"
       },
       "locked": {
-        "allRefs": true,
         "lastModified": 1791309975,
         "narHash": "sha256-mRG2l0GAfHA8QRN4ngYf9Jj3NZlkcz2m1PDCEY8myzE=",
         "ref": "refs/heads/main",
@@ -81,7 +80,6 @@
         "url": "https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git"
       },
       "original": {
-        "allRefs": true,
         "type": "git",
         "url": "https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git"
       }

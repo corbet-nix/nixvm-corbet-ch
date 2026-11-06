@@ -17,7 +17,7 @@
   # stays a defensive, zero-flake-dependency probe -- only the `probeFact` MECHANISM itself is
   # consumed rather than vendored.
   inputs.nixhost = {
-    url = "git+https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git?allRefs=1";
+    url = "git+https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
