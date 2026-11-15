@@ -438,9 +438,11 @@ in
             Restart = "on-failure";
             RestartSec = 5;
             # SIGTERM never cuts a plan: the process exits after the plan in flight, so the stop
-            # may take as long as a guest's clean stop plus the hand-over.
+            # may take as long as a guest's clean stop plus the hand-over. 10 min: the longest a
+            # switch may wait for a unit it restarts (a plan's own waits are shorter: guest stop
+            # 180 s, holder wait 60 s, each systemd job 120 s).
             KillMode = "mixed";
-            TimeoutStopSec = "15min";
+            TimeoutStopSec = "10min";
             NoNewPrivileges = true;
             PrivateTmp = true;
           };
