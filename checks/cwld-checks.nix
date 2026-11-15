@@ -55,6 +55,28 @@ let
   };
   hostJson = builtins.fromJSON following.environment.etc."cwld/host.json".text;
   followUnit = following.systemd.services.cwld-follow;
+  laddered = withChange {
+    nixvm.cwld.follow = {
+      enable = true;
+      hostDriver = "amdgpu";
+      desktop.unit = "desktop-session.service";
+      instances.guest-a = {
+        spec = {
+          kind = "vm";
+          guest_os = "macos";
+          class = "desktop";
+        };
+        barLimits = [ { bar = 0; mib = 1024; } ];
+      };
+      ladder = {
+        enable = true;
+        node = "example-node";
+        broker = { service = "llm/example-broker"; port = 8080; };
+        guard = { resources = [ "example.com/slot" ]; namespace = "kube-system"; labels = "app=example-plugin"; };
+      };
+    };
+  };
+  ladderJson = builtins.fromJSON laddered.environment.etc."cwld/host.json".text;
 in
 [
   (check "cwld/off-by-default-writes-no-class-file" (!(off.environment.etc ? "cwld/classes.json"))
@@ -133,6 +155,17 @@ in
       && followUnit.environment.KUBECONFIG == "/etc/example/kubeconfig.yaml"
       && lib.elem "cdct.socket" followUnit.wants)
     "unit: ${builtins.toJSON followUnit.serviceConfig}")
+  (check "cwld/follow-without-a-ladder-or-limits-renders-neither"
+    (!(hostJson ? ladder) && !((lib.head hostJson.instances) ? bar_limits))
+    "host.json: ${following.environment.etc."cwld/host.json".text}")
+  (check "cwld/follow-renders-bar-limits-and-the-ladder"
+    ((lib.head ladderJson.instances).bar_limits == [ { bar = 0; mib = 1024; } ]
+      && ladderJson.ladder == {
+        node = "example-node";
+        broker = { service = "llm/example-broker"; port = 8080; };
+        guard = { resources = [ "example.com/slot" ]; namespace = "kube-system"; labels = "app=example-plugin"; };
+      })
+    "host.json: ${laddered.environment.etc."cwld/host.json".text}")
   (check "cwld/a-sane-override-is-accepted"
     ((withChange { nixvm.cwld.classes.ci.memory.maxMiB = 8192; }).environment.etc."cwld/classes.json".text != "")
     "ci max 8192 evaluates")

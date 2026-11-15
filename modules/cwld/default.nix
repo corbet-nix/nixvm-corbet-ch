@@ -295,11 +295,96 @@ in
                   halt itself. Private deployment data.
                 '';
               };
+              barLimits = mkOption {
+                type = types.listOf (
+                  types.submodule {
+                    options = {
+                      bar = mkOption {
+                        type = types.ints.between 0 5;
+                        description = "The BAR index of the card's GPU function (0: the VRAM aperture).";
+                      };
+                      mib = mkOption {
+                        type = types.ints.positive;
+                        description = "The largest size this guest gets, in MiB (a power of two the BAR supports).";
+                      };
+                    };
+                  }
+                );
+                default = [ ];
+                example = [ { bar = 0; mib = 1024; } ];
+                description = ''
+                  BARs of the card's GPU function shrunk before the passthrough bind, for a guest that
+                  cannot use the full ReBAR window (macOS); the host driver grows them back on the return.
+                '';
+              };
             };
           }
         );
         default = { };
         description = "The instances the executor starts and stops on this host.";
+      };
+
+      ladder = {
+        enable = mkEnableOption ''
+          the live GPU ladder's observer: `cwld follow` watches this node's GPU pods and the node
+          (Kubernetes watches) and the model broker's event stream, reads the card's VRAM and GTT at
+          each event and reports them to the conductor, which sheds the lowest tenant under
+          starvation and returns it when the VRAM it freed is free again. No timer
+        '';
+        node = mkOption {
+          type = types.str;
+          default = config.networking.hostName;
+          defaultText = lib.literalExpression "config.networking.hostName";
+          description = "This host's Kubernetes node name.";
+        };
+        broker = mkOption {
+          type = types.nullOr (
+            types.submodule {
+              options = {
+                service = mkOption {
+                  type = types.str;
+                  example = "llm/example-broker";
+                  description = "The broker's Kubernetes Service, `namespace/name`; its cluster IP is read at each use.";
+                };
+                port = mkOption {
+                  type = types.port;
+                  example = 8080;
+                  description = "The Service port of the broker's HTTP API (llama-swap: `/api/events`, `/running`).";
+                };
+              };
+            }
+          );
+          default = null;
+          description = "The shared model broker whose model status events wake the observer; null: none.";
+        };
+        guard = mkOption {
+          type = types.nullOr (
+            types.submodule {
+              options = {
+                resources = mkOption {
+                  type = types.listOf types.str;
+                  example = [ "example.com/gpu-slot" ];
+                  description = "The extended resources the GPU device plugin must advertise on this node while it runs.";
+                };
+                namespace = mkOption {
+                  type = types.str;
+                  example = "kube-system";
+                  description = "The device plugin pods' namespace.";
+                };
+                labels = mkOption {
+                  type = types.str;
+                  example = "app=example-device-plugin";
+                  description = "The device plugin pods' label selector.";
+                };
+              };
+            }
+          );
+          default = null;
+          description = ''
+            The registration guard: a guarded resource that reads zero while the plugin runs (a lost
+            registration) makes the conductor restart the plugin; null: no guard.
+          '';
+        };
       };
 
       hostFile = mkOption {
@@ -405,7 +490,19 @@ in
             id: i:
             { spec = i.spec // { inherit id; }; }
             // lib.optionalAttrs (i.cleanStop != null) { clean_stop = i.cleanStop; }
+            // lib.optionalAttrs (i.barLimits != [ ]) { bar_limits = map (l: { inherit (l) bar mib; }) i.barLimits; }
           ) f.instances;
+        }
+        // lib.optionalAttrs f.ladder.enable {
+          ladder = {
+            inherit (f.ladder) node;
+          }
+          // lib.optionalAttrs (f.ladder.broker != null) {
+            broker = { inherit (f.ladder.broker) service port; };
+          }
+          // lib.optionalAttrs (f.ladder.guard != null) {
+            guard = { inherit (f.ladder.guard) resources namespace labels; };
+          };
         };
       in
       {
