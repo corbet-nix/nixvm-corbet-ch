@@ -21,11 +21,20 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
+  # The workload runtime's source, locked here and only here: packages.<system>.cwld builds exactly
+  # this revision from its committed Cargo.lock. Not a flake (the crate has none); it moves with
+  # `nix flake update cwld-src`.
+  inputs.cwld-src = {
+    url = "git+https://git.corbet.ch/corbet-infra/cwld.git";
+    flake = false;
+  };
+
   outputs =
     {
       self,
       nixpkgs,
       nixhost,
+      cwld-src,
     }:
     let
       lib = nixpkgs.lib;
@@ -50,6 +59,20 @@
       # input comment above. The exported value is a plain module function taking the usual
       # `{ lib, config, ... }`; nothing about consuming it changes.
       nixosModules.guests = import ./modules/guests { inherit (nixhost.lib) probeFact; };
+
+      # The workload runtime's deployment: cwld, its class data generated from options, and the
+      # conductor channel convention. REQUIRES the host stance above. Off until a host sets
+      # `nixvm.cwld.enable` (none does yet), so it is not part of `default`.
+      nixosModules.cwld =
+        { pkgs, lib, ... }:
+        {
+          imports = [ ./modules/cwld ];
+          config.nixvm.cwld.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.cwld;
+        };
+
+      packages = forAllSystems (system: {
+        cwld = nixpkgs.legacyPackages.${system}.callPackage ./packages/cwld.nix { src = cwld-src; };
+      });
 
       nixosModules.default = {
         imports = [
@@ -110,6 +133,7 @@
                 vmHostModule = self.nixosModules.vm-host;
                 guestsModule = self.nixosModules.guests;
                 archModule = self.systemManagerModules.vm-host;
+                cwldModule = self.nixosModules.cwld;
               }).eval-tests;
           }) systems
         )

@@ -7,6 +7,7 @@
   vmHostModule,
   guestsModule,
   archModule,
+  cwldModule,
 }:
 let
   domainXml = import ../lib/domain-xml.nix { inherit lib; };
@@ -436,6 +437,7 @@ in
     bootStub
     evalNixos
     buildFails
+    cwldModule
     cfg-host-only
     cfg-one-guest
     cfg-guest-own-bridge

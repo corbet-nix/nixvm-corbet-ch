@@ -19,3 +19,14 @@
   "ALWAYS COMPOSED WITH" note. The RAM/CPU envelope is read from
   `nixhost.environments.<name>` by name, never declared here — see `guests/README.md`'s
   "The resource envelope".
+
+## `cwld/` — the workload runtime's deployment
+
+`nixosModules.cwld` (not part of `default`; off until `nixvm.cwld.enable`, enabled on no host yet) deploys the
+`cwld` runtime on a host that already has the `vm-host` stance: the `cwld` package
+(`packages.<system>.cwld`, built from the crate's locked forge source), the class data
+`/etc/cwld/classes.json` generated from `nixvm.cwld.classes` (house rules by default, validated at eval time
+against the rules the crate enforces at load), and the per-instance virtio-serial channel convention the
+conductor daemon (`nixgpu.conductor`) listens on: `nixvm.cwld.channel.xml "<instance>"` returns the libvirt
+`<channel>` element for a guest's `extraDomainXML`. libvirtd starts after the conductor. `clnx` is wired through
+`nixvm.cwld.clnxPackage` once it is published.

@@ -7,6 +7,7 @@
   vmHostModule,
   guestsModule,
   archModule,
+  cwldModule,
 }:
 let
   fixtures = import ./fixtures.nix {
@@ -18,6 +19,7 @@ let
       vmHostModule
       guestsModule
       archModule
+      cwldModule
       ;
   };
   results = map (file: import file fixtures) [
@@ -141,7 +143,8 @@ let
     ./check-xml-render-vcpu-rendered-when-cores-set.nix
     ./check-xml-render-vcpu-omitted-when-cores-null.nix
   ];
-  allResults = results ++ xmlRenderResults;
+  cwldResults = import ./cwld-checks.nix fixtures;
+  allResults = results ++ xmlRenderResults ++ cwldResults;
   failed = builtins.filter (r: !r.ok) allResults;
   report = lib.concatMapStringsSep "\n" (r: "  - ${r.name}: ${r.detail}") failed;
 in
