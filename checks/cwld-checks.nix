@@ -34,6 +34,27 @@ let
   withChange = change: evalNixos [ cwldModule hostOn stubPkg { nixvm.cwld.enable = true; } change ];
   failsWith = change: buildFails [ cwldModule hostOn stubPkg { nixvm.cwld.enable = true; } change ];
   classes = builtins.fromJSON on.environment.etc."cwld/classes.json".text;
+  following = withChange {
+    nixvm.cwld.follow = {
+      enable = true;
+      hostDriver = "amdgpu";
+      kubeconfig = "/etc/example/kubeconfig.yaml";
+      desktop = {
+        unit = "desktop-session.service";
+        containerInitProcs = "/sys/fs/cgroup/lxc.payload.desk/init.scope/cgroup.procs";
+      };
+      instances.guest-a = {
+        spec = {
+          kind = "vm";
+          guest_os = "macos";
+          class = "desktop";
+        };
+        cleanStop = [ "ssh" "guest-a" "halt" ];
+      };
+    };
+  };
+  hostJson = builtins.fromJSON following.environment.etc."cwld/host.json".text;
+  followUnit = following.systemd.services.cwld-follow;
 in
 [
   (check "cwld/off-by-default-writes-no-class-file" (!(off.environment.etc ? "cwld/classes.json"))
@@ -91,6 +112,27 @@ in
     (failsWith { nixvm.cwld.classes.ci.reset = "never"; }) "ephemeral + never must fail the build")
   (check "cwld/exec-outside-the-ci-class-is-refused"
     (failsWith { nixvm.cwld.classes.dev.exec = true; }) "exec on dev must fail the build")
+  (check "cwld/follow-is-off-unless-enabled"
+    (!(on.systemd.services ? cwld-follow) && !(on.environment.etc ? "cwld/host.json"))
+    "cwld.enable alone must not start the executor")
+  (check "cwld/follow-renders-the-host-file"
+    (hostJson.host_driver == "amdgpu"
+      && hostJson.conductor == "/run/cdct/control.sock"
+      && hostJson.inventory == "/etc/nixgpu/gpu-inventory.json"
+      && hostJson.classes == "/etc/cwld/classes.json"
+      && hostJson.desktop.unit == "desktop-session.service"
+      && hostJson.desktop.container_init_procs == "/sys/fs/cgroup/lxc.payload.desk/init.scope/cgroup.procs"
+      && !(hostJson.desktop ? sunshine_unit))
+    "host.json: ${following.environment.etc."cwld/host.json".text}")
+  (check "cwld/follow-instance-carries-its-id-and-clean-stop"
+    (let i = lib.head hostJson.instances; in i.spec.id == "guest-a" && i.clean_stop == [ "ssh" "guest-a" "halt" ])
+    "instances: ${builtins.toJSON hostJson.instances}")
+  (check "cwld/follow-unit-never-cuts-a-plan"
+    (followUnit.serviceConfig.KillMode == "mixed"
+      && lib.hasInfix "follow --config /etc/cwld/host.json" followUnit.serviceConfig.ExecStart
+      && followUnit.environment.KUBECONFIG == "/etc/example/kubeconfig.yaml"
+      && lib.elem "cdct.socket" followUnit.wants)
+    "unit: ${builtins.toJSON followUnit.serviceConfig}")
   (check "cwld/a-sane-override-is-accepted"
     ((withChange { nixvm.cwld.classes.ci.memory.maxMiB = 8192; }).environment.etc."cwld/classes.json".text != "")
     "ci max 8192 evaluates")

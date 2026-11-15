@@ -19,6 +19,7 @@
 {
   lib,
   config,
+  pkgs,
   ...
 }:
 let
@@ -187,6 +188,128 @@ in
       '';
     };
 
+    follow = {
+      enable = mkEnableOption ''
+        `cwld follow`: the executor that runs every plan the conductor grants on this host,
+        through the Linux drivers (`clnx`). Needs the conductor (nixgpu's `nixgpu.conductor`) on
+        the same host'';
+
+      hostDriver = mkOption {
+        type = types.str;
+        example = "amdgpu";
+        description = "The kernel driver the card returns to after a guest.";
+      };
+
+      inventory = mkOption {
+        type = types.path;
+        default = "/etc/nixgpu/gpu-inventory.json";
+        description = "The GPU inventory nixgpu renders (the card's name and its PCI functions).";
+      };
+
+      conductorSocket = mkOption {
+        type = types.path;
+        default = "/run/cdct/control.sock";
+        description = "The conductor's local control socket (nixgpu.conductor.socket.path).";
+      };
+
+      libvirtUri = mkOption {
+        type = types.str;
+        default = "qemu:///system";
+        description = "The libvirt connection the GPU guests run on.";
+      };
+
+      holderWaitSecs = mkOption {
+        type = types.ints.positive;
+        default = 60;
+        description = "How long the hand-over waits for the card's holders to leave before it refuses.";
+      };
+
+      jobTimeoutSecs = mkOption {
+        type = types.ints.positive;
+        default = 120;
+        description = "How long a systemd start or stop of the desktop session may take.";
+      };
+
+      argocdNamespace = mkOption {
+        type = types.str;
+        default = "argocd";
+        description = "The Argo CD namespace whose Applications own the GPU workloads.";
+      };
+
+      kubeconfig = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        example = "/etc/rancher/k3s/k3s.yaml";
+        description = "KUBECONFIG for the GPU workloads' cluster; null: none (no pod tenants).";
+      };
+
+      desktop = {
+        unit = mkOption {
+          type = types.str;
+          example = "desktop-session.service";
+          description = "The system unit that owns the desktop session holding the card.";
+        };
+        containerInitProcs = mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          example = "/sys/fs/cgroup/lxc.payload.desk/init.scope/cgroup.procs";
+          description = ''
+            When the session runs in a container: its init scope's `cgroup.procs`. The executor
+            reaches the container's own system bus through that pid's root, resolved for every
+            plan (the pid changes when the container restarts).
+          '';
+        };
+        systemBus = mkOption {
+          type = types.path;
+          default = "/run/dbus/system_bus_socket";
+          description = "The system bus socket inside that root.";
+        };
+        sunshineUnit = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Sunshine's unit when it is separate from the session; null: it leaves and returns with the session.";
+        };
+        sunshineInUserManager = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Whether that Sunshine unit is a user unit.";
+        };
+      };
+
+      instances = mkOption {
+        type = types.attrsOf (
+          types.submodule {
+            options = {
+              spec = mkOption {
+                type = types.attrsOf types.anything;
+                description = ''
+                  The instance's `cdrv` InstanceSpec as data (kind, guest_os, memory, cpu, class,
+                  devices, disks, ...); `id` is the attribute name.
+                '';
+              };
+              cleanStop = mkOption {
+                type = types.nullOr (types.listOf types.str);
+                default = null;
+                description = ''
+                  For a guest that ignores ACPI (macOS): the command, program first, that makes it
+                  halt itself. Private deployment data.
+                '';
+              };
+            };
+          }
+        );
+        default = { };
+        description = "The instances the executor starts and stops on this host.";
+      };
+
+      hostFile = mkOption {
+        type = types.path;
+        readOnly = true;
+        default = "/etc/cwld/host.json";
+        description = "Where the rendered host file is installed.";
+      };
+    };
+
     classFile = mkOption {
       type = types.path;
       readOnly = true;
@@ -255,5 +378,74 @@ in
         !(config.virtualisation.libvirtd.qemu.runAsRoot or true)
       ) [ cfg.channel.group ];
     })
+    (lib.mkIf (cfg.enable && cfg.follow.enable) (
+      let
+        f = cfg.follow;
+        hostFile = {
+          host = config.networking.hostName;
+          conductor = toString f.conductorSocket;
+          state_dir = "/var/lib/cwld";
+          classes = toString cfg.classFile;
+          libvirt_uri = f.libvirtUri;
+          inventory = toString f.inventory;
+          host_driver = f.hostDriver;
+          holder_wait_secs = f.holderWaitSecs;
+          job_timeout_secs = f.jobTimeoutSecs;
+          argocd_namespace = f.argocdNamespace;
+          desktop = {
+            inherit (f.desktop) unit;
+            system_bus = toString f.desktop.systemBus;
+            sunshine_in_user_manager = f.desktop.sunshineInUserManager;
+          }
+          // lib.optionalAttrs (f.desktop.containerInitProcs != null) {
+            container_init_procs = toString f.desktop.containerInitProcs;
+          }
+          // lib.optionalAttrs (f.desktop.sunshineUnit != null) { sunshine_unit = f.desktop.sunshineUnit; };
+          instances = lib.mapAttrsToList (
+            id: i:
+            { spec = i.spec // { inherit id; }; }
+            // lib.optionalAttrs (i.cleanStop != null) { clean_stop = i.cleanStop; }
+          ) f.instances;
+        };
+      in
+      {
+        environment.etc."cwld/host.json".text = builtins.toJSON hostFile;
+
+        # The executor. Root: it binds the card (sysfs, modprobe), runs the system libvirt and
+        # reaches the desktop's systemd manager (a container's bus through its init's root).
+        # It decides nothing: it runs the plans the conductor pushes as `granted`.
+        systemd.services.cwld-follow = {
+          description = "VM/GPU runtime: executes the plans the conductor grants (cwld follow)";
+          wantedBy = [ "multi-user.target" ];
+          wants = [ "cdct.socket" ];
+          after = [
+            "cdct.socket"
+            "libvirtd.service"
+          ];
+          # virsh: libvirt's own event client (lifecycle events); kmod: modprobe; ssh: the
+          # clean-stop command of a guest that ignores ACPI.
+          path = [
+            config.virtualisation.libvirtd.package
+            pkgs.kmod
+            pkgs.openssh
+          ];
+          environment = lib.optionalAttrs (f.kubeconfig != null) { KUBECONFIG = toString f.kubeconfig; };
+          restartTriggers = [ (builtins.toJSON hostFile) ];
+          serviceConfig = {
+            ExecStart = "${lib.getExe cfg.package} follow --config ${toString f.hostFile}";
+            StateDirectory = "cwld";
+            StateDirectoryMode = "0750";
+            Restart = "on-failure";
+            RestartSec = 5;
+            # SIGTERM never cuts a plan: the process exits after the plan in flight, so the stop
+            # may take as long as a guest's clean stop plus the hand-over.
+            KillMode = "mixed";
+            TimeoutStopSec = "15min";
+            NoNewPrivileges = true;
+            PrivateTmp = true;
+          };
+        };
+      }
+    ))
   ];
 }

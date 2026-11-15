@@ -7,6 +7,8 @@
 {
   lib,
   rustPlatform,
+  pkg-config,
+  libvirt,
   src,
 }:
 let
@@ -21,6 +23,13 @@ rustPlatform.buildRustPackage {
     lockFile = "${src}/Cargo.lock";
     allowBuiltinFetchGit = true;
   };
+
+  # The `clnx` feature links the Linux host drivers (libvirt through the `virt` crate), which is
+  # what `cwld follow` executes the conductor's plans with. This package is deployed only on
+  # libvirt hosts, so the feature is always on here.
+  buildFeatures = [ "clnx" ];
+  nativeBuildInputs = [ pkg-config ];
+  buildInputs = [ libvirt ];
 
   # The crate's tests run in its own CI; this build proves the source compiles from its lock file.
   doCheck = false;

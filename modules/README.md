@@ -30,3 +30,12 @@ against the rules the crate enforces at load), and the per-instance virtio-seria
 conductor daemon (`nixgpu.conductor`) listens on: `nixvm.cwld.channel.xml "<instance>"` returns the libvirt
 `<channel>` element for a guest's `extraDomainXML`. libvirtd starts after the conductor. `clnx` is wired through
 `nixvm.cwld.clnxPackage` once it is published.
+
+`nixvm.cwld.follow` (off by default) adds the executor: `cwld-follow.service` runs `cwld follow`, which
+subscribes to the conductor and runs every plan it grants through the Linux drivers (`clnx`; the package
+is built with that feature). Its deployment data is rendered to `/etc/cwld/host.json`: the card's host
+driver, the GPU inventory path, the desktop session's unit (and, for a session in a container, the
+container's init scope, through whose root the executor reaches the container's own system bus), the
+KUBECONFIG of the GPU workloads, and the instances with their specs and, for a guest that ignores ACPI
+(macOS), the command that makes it halt itself. The unit never cuts a plan: `KillMode=mixed` and a long
+stop timeout, because the process exits after the plan in flight.
