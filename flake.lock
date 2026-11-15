@@ -3,11 +3,11 @@
     "cwld-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1794751200,
-        "narHash": "sha256-gm5tgCCsH1J13dhRnGWCUjU3GbUmkFV4uRdyF243Tcs=",
+        "lastModified": 1794758355,
+        "narHash": "sha256-U6yVeRuMQuRnD+pc+M1dMwPdd38dK578DgMNIalcXYc=",
         "ref": "refs/heads/main",
-        "rev": "43b928fc5ba6b741b1f89ae5e2bf2c2ba7ab5094",
-        "revCount": 30,
+        "rev": "e91ffe5721794de82dd747efe4f60437c3cb6359",
+        "revCount": 31,
         "type": "git",
         "url": "https://git.corbet.ch/corbet-infra/cwld.git"
       },
