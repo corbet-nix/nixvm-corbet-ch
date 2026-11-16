@@ -64,7 +64,15 @@ let
     };
   };
   renderedJson = builtins.fromJSON rendered.environment.etc."cwld/host.json".text;
-  reconcileUnit = following.systemd.services.cwld-reconcile;
+  reconciling = withChange {
+    nixvm.cwld.follow = {
+      enable = true;
+      hostDriver = "amdgpu";
+      desktop.unit = "desktop-session.service";
+      reconcile.enable = true;
+    };
+  };
+  reconcileUnit = reconciling.systemd.services.cwld-reconcile;
   laddered = withChange {
     nixvm.cwld.follow = {
       enable = true;
@@ -184,7 +192,8 @@ in
       && reconcileUnit.serviceConfig.RemainAfterExit
       && lib.hasInfix "reconcile --config /etc/cwld/host.json" reconcileUnit.serviceConfig.ExecStart
       && reconcileUnit.restartTriggers != [ ]
-      && !(following.systemd.timers ? cwld-reconcile))
+      && !(reconciling.systemd.timers ? cwld-reconcile)
+      && !(following.systemd.services ? cwld-reconcile))
     "unit: ${builtins.toJSON reconcileUnit.serviceConfig}")
   (check "cwld/the-render-section-reaches-the-host-file-and-is-absent-when-empty"
     (renderedJson.render == { opencore_iso = "/example/oc.iso"; mmio64_mib = 1024; } && !(hostJson ? render))

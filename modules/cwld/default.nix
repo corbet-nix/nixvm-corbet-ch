@@ -244,9 +244,9 @@ in
 
       reconcile.enable = mkOption {
         type = types.bool;
-        default = true;
+        default = false;
         description = ''
-          Run `cwld reconcile` when the deployed configuration changes (and at boot): a missing
+          Opt-in until a host's declared instances render a definition equivalent to its live domains (check with `cwld reconcile --dry-run --print`). Run `cwld reconcile` when the deployed configuration changes (and at boot): a missing
           domain is defined, a shut-off one whose render changed is redefined, a live one is
           reported `pending` and left alone. Event-driven (the unit restarts when the host file
           changes), no timer.
