@@ -561,12 +561,14 @@ in
             "libvirtd.service"
           ];
           # virsh: libvirt's own event client (lifecycle events); kmod: modprobe; ssh: the
-          # clean-stop command of a guest that ignores ACPI.
+          # clean-stop command of a guest that ignores ACPI; curl: the live ladder's broker event
+          # stream and status reads (the house HTTP adapter; without it the broker signal is silent).
           path = [
             config.virtualisation.libvirtd.package
             pkgs.kmod
             pkgs.openssh
-          ];
+          ]
+          ++ lib.optional (f.ladder.enable && f.ladder.broker != null) pkgs.curl;
           environment = lib.optionalAttrs (f.kubeconfig != null) { KUBECONFIG = toString f.kubeconfig; };
           restartTriggers = [ (builtins.toJSON hostFile) ];
           serviceConfig = {

@@ -176,6 +176,10 @@ in
   (check "cwld/follow-without-a-ladder-or-limits-renders-neither"
     (!(hostJson ? ladder) && !((lib.head hostJson.instances) ? bar_limits))
     "host.json: ${following.environment.etc."cwld/host.json".text}")
+  (check "cwld/the-ladder-broker-puts-curl-on-the-follow-path"
+    (lib.any (p: lib.hasInfix "curl" (toString p)) laddered.systemd.services.cwld-follow.path
+      && !(lib.any (p: lib.hasInfix "curl" (toString p)) following.systemd.services.cwld-follow.path))
+    "path: ${toString laddered.systemd.services.cwld-follow.path}")
   (check "cwld/follow-renders-bar-limits-and-the-ladder"
     ((lib.head ladderJson.instances).bar_limits == [ { bar = 0; mib = 1024; } ]
       && ladderJson.ladder == {
