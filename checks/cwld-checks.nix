@@ -55,6 +55,16 @@ let
   };
   hostJson = builtins.fromJSON following.environment.etc."cwld/host.json".text;
   followUnit = following.systemd.services.cwld-follow;
+  rendered = withChange {
+    nixvm.cwld.follow = {
+      enable = true;
+      hostDriver = "amdgpu";
+      desktop.unit = "desktop-session.service";
+      render = { opencore_iso = "/example/oc.iso"; mmio64_mib = 1024; };
+    };
+  };
+  renderedJson = builtins.fromJSON rendered.environment.etc."cwld/host.json".text;
+  reconcileUnit = following.systemd.services.cwld-reconcile;
   laddered = withChange {
     nixvm.cwld.follow = {
       enable = true;
@@ -169,4 +179,14 @@ in
   (check "cwld/a-sane-override-is-accepted"
     ((withChange { nixvm.cwld.classes.ci.memory.maxMiB = 8192; }).environment.etc."cwld/classes.json".text != "")
     "ci max 8192 evaluates")
+  (check "cwld/reconcile-is-a-restart-triggered-oneshot-and-has-no-timer"
+    (reconcileUnit.serviceConfig.Type == "oneshot"
+      && reconcileUnit.serviceConfig.RemainAfterExit
+      && lib.hasInfix "reconcile --config /etc/cwld/host.json" reconcileUnit.serviceConfig.ExecStart
+      && reconcileUnit.restartTriggers != [ ]
+      && !(following.systemd.timers ? cwld-reconcile))
+    "unit: ${builtins.toJSON reconcileUnit.serviceConfig}")
+  (check "cwld/the-render-section-reaches-the-host-file-and-is-absent-when-empty"
+    (renderedJson.render == { opencore_iso = "/example/oc.iso"; mmio64_mib = 1024; } && !(hostJson ? render))
+    "host.json: ${rendered.environment.etc."cwld/host.json".text}")
 ]

@@ -230,6 +230,29 @@ in
         description = "How long a systemd start or stop of the desktop session may take.";
       };
 
+      render = mkOption {
+        type = types.attrsOf types.anything;
+        default = { };
+        example = lib.literalExpression ''{ opencore_iso = "/path/opencore.iso"; mmio64_mib = 65536; }'';
+        description = ''
+          Deployment data the instance specs do not carry, rendered as the `render` section of the host
+          file (cwld's `RenderConfig`: machine, emulator, loader, nvram_template, nvram, opencore_iso,
+          apple_smc_osk_file, cpu_model, mmio64_mib, console_socket, emulated_display,
+          hard_limit_extra_mib). Empty: the library defaults. Used by `cwld follow` and `cwld reconcile`.
+        '';
+      };
+
+      reconcile.enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Run `cwld reconcile` when the deployed configuration changes (and at boot): a missing
+          domain is defined, a shut-off one whose render changed is redefined, a live one is
+          reported `pending` and left alone. Event-driven (the unit restarts when the host file
+          changes), no timer.
+        '';
+      };
+
       argocdNamespace = mkOption {
         type = types.str;
         default = "argocd";
@@ -493,6 +516,7 @@ in
             // lib.optionalAttrs (i.barLimits != [ ]) { bar_limits = map (l: { inherit (l) bar mib; }) i.barLimits; }
           ) f.instances;
         }
+        // lib.optionalAttrs (f.render != { }) { inherit (f) render; }
         // lib.optionalAttrs f.ladder.enable {
           ladder = {
             inherit (f.ladder) node;
@@ -507,6 +531,23 @@ in
       in
       {
         environment.etc."cwld/host.json".text = builtins.toJSON hostFile;
+
+        # The reconcile: the declared instances drive the defined domains. A oneshot that stays
+        # "active" so a switch restarts it exactly when its inputs (the host file) changed.
+        systemd.services.cwld-reconcile = lib.mkIf f.reconcile.enable {
+          description = "VM/GPU runtime: define the declared instances (cwld reconcile)";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "libvirtd.service" ];
+          requires = [ "libvirtd.service" ];
+          restartTriggers = [ config.environment.etc."cwld/host.json".source ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = "${lib.getExe cfg.package} reconcile --config ${toString f.hostFile}";
+            NoNewPrivileges = true;
+            PrivateTmp = true;
+          };
+        };
 
         # The executor. Root: it binds the card (sysfs, modprobe), runs the system libvirt and
         # reaches the desktop's systemd manager (a container's bus through its init's root).
