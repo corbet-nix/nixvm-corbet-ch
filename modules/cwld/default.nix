@@ -352,7 +352,8 @@ in
           the live GPU ladder's observer: `cwld follow` watches this node's GPU pods and the node
           (Kubernetes watches) and the model broker's event stream, reads the card's VRAM and GTT at
           each event and reports them to the conductor, which sheds the lowest tenant under
-          starvation and returns it when the VRAM it freed is free again. No timer
+          starvation and returns it when the VRAM it freed is free again. The one clock is the card
+          sampler (`sampler`), for the desktop's GTT spill
         '';
         node = mkOption {
           type = types.str;
@@ -407,6 +408,35 @@ in
             The registration guard: a guarded resource that reads zero while the plugin runs (a lost
             registration) makes the conductor restart the plugin; null: no guard.
           '';
+        };
+        sampler = {
+          enable = mkOption {
+            type = types.bool;
+            default = true;
+            description = ''
+              The card sampler: a desktop's graphics VRAM spills to system RAM (GTT) without any
+              Kubernetes or broker event, so the observer reads the card's two counters every
+              `intervalSecs` (local sysfs, no API call) and reports only while the full card spills,
+              when a spill ends and when VRAM crosses `vramFullFraction`. The retired
+              pressure-watcher's cadence and thresholds are the defaults; set both thresholds to the
+              conductor's own policy values (`gttDeltaBytes`, `vramFullFraction`).
+            '';
+          };
+          intervalSecs = mkOption {
+            type = types.ints.positive;
+            default = 6;
+            description = "Seconds between two readings of the card's counters.";
+          };
+          gttDeltaBytes = mkOption {
+            type = types.ints.unsigned;
+            default = 64 * 1024 * 1024;
+            description = "GTT growth between two readings below which a spill is noise, in bytes.";
+          };
+          vramFullFraction = mkOption {
+            type = types.addCheck types.float (x: x > 0 && x <= 1);
+            default = 0.85;
+            description = "The VRAM-used fraction above which the card counts as full.";
+          };
         };
       };
 
@@ -526,6 +556,13 @@ in
           }
           // lib.optionalAttrs (f.ladder.guard != null) {
             guard = { inherit (f.ladder.guard) resources namespace labels; };
+          }
+          // lib.optionalAttrs f.ladder.sampler.enable {
+            sampler = {
+              interval_secs = f.ladder.sampler.intervalSecs;
+              gtt_delta_bytes = f.ladder.sampler.gttDeltaBytes;
+              vram_full_fraction = f.ladder.sampler.vramFullFraction;
+            };
           };
         };
       in

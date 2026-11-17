@@ -95,6 +95,19 @@ let
     };
   };
   ladderJson = builtins.fromJSON laddered.environment.etc."cwld/host.json".text;
+  unsampled = withChange {
+    nixvm.cwld.follow = {
+      enable = true;
+      hostDriver = "amdgpu";
+      desktop.unit = "desktop-session.service";
+      ladder = {
+        enable = true;
+        node = "example-node";
+        sampler.enable = false;
+      };
+    };
+  };
+  unsampledJson = builtins.fromJSON unsampled.environment.etc."cwld/host.json".text;
 in
 [
   (check "cwld/off-by-default-writes-no-class-file" (!(off.environment.etc ? "cwld/classes.json"))
@@ -186,8 +199,13 @@ in
         node = "example-node";
         broker = { service = "llm/example-broker"; port = 8080; };
         guard = { resources = [ "example.com/slot" ]; namespace = "kube-system"; labels = "app=example-plugin"; };
+        # the card sampler is on by default, with the retired pressure-watcher's cadence and thresholds
+        sampler = { interval_secs = 6; gtt_delta_bytes = 67108864; vram_full_fraction = 0.85; };
       })
     "host.json: ${laddered.environment.etc."cwld/host.json".text}")
+  (check "cwld/a-ladder-without-the-sampler-renders-none"
+    (unsampledJson.ladder == { node = "example-node"; })
+    "host.json: ${unsampled.environment.etc."cwld/host.json".text}")
   (check "cwld/a-sane-override-is-accepted"
     ((withChange { nixvm.cwld.classes.ci.memory.maxMiB = 8192; }).environment.etc."cwld/classes.json".text != "")
     "ci max 8192 evaluates")
