@@ -195,6 +195,7 @@ in
     (reconcileUnit.serviceConfig.Type == "oneshot"
       && reconcileUnit.serviceConfig.RemainAfterExit
       && lib.hasInfix "reconcile --config /etc/cwld/host.json" reconcileUnit.serviceConfig.ExecStart
+      && lib.hasPrefix "-" reconcileUnit.serviceConfig.ExecStart
       && reconcileUnit.restartTriggers != [ ]
       && !(reconciling.systemd.timers ? cwld-reconcile)
       && !(following.systemd.services ? cwld-reconcile))

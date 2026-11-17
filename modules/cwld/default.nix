@@ -543,7 +543,9 @@ in
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
-            ExecStart = "${lib.getExe cfg.package} reconcile --config ${toString f.hostFile}";
+            # the "-" prefix: a oneshot a switch starts runs INSIDE the switch, so a refused spec or a libvirt
+            # error must never fail it (the outcome and the error are in the journal, the next change retries)
+            ExecStart = "-${lib.getExe cfg.package} reconcile --config ${toString f.hostFile}";
             NoNewPrivileges = true;
             PrivateTmp = true;
           };
