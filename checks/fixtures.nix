@@ -8,6 +8,7 @@
   guestsModule,
   archModule,
   cwldModule,
+  layoutModule,
 }:
 let
   domainXml = import ../lib/domain-xml.nix { inherit lib; };
@@ -438,6 +439,7 @@ in
     evalNixos
     buildFails
     cwldModule
+    layoutModule
     cfg-host-only
     cfg-one-guest
     cfg-guest-own-bridge

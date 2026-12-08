@@ -135,6 +135,16 @@ ephemeral test VMs live in nixtest; none owns another.
 - **`lib.toolchain` / `lib.resolve`** — the per-plane package catalogue and the pure
   channel resolution, so a consumer can ask what a selection resolves to without
   evaluating a system.
+- **`layout`** (`nixosModules.layout`, `lib.layout`) — the VM tree of a host, `<pool>/<root>/<purpose>/<os>`,
+  declared once as facts (hosts, disk rows, backup pairing); every path, name, version reference, dataset
+  declaration, backup pair and device-node owner is derived from it, so no consumer writes a path twice.
+- **`nixvm-golden`** (`packages.<system>.nixvm-golden`, installed by `layout`) — the versions of a golden image:
+  a golden is never booted or written, its versions are its snapshots `@v<N>`. `base` names the snapshot a new
+  version is cloned from; `accept` makes a verified clone the next version WITHOUT copying a block (the clone is
+  promoted into the golden's place; snapshot names and guids stay, so backup mirrors and incremental sends go on;
+  a send/receive is impossible because a send from a clone's origin is a clone stream); `prune` keeps the newest N
+  and every version in use. It refuses, never forces. The flake check `golden-tool` runs it against a simulated
+  pool with OpenZFS promote semantics. See [modules/layout/README.md](modules/layout/README.md).
 - **[docs/gotchas.md](docs/gotchas.md)** — the zvol/`nossd` incident and the
   Windows/`localtime` clock offset, written down so neither gets rediscovered.
 

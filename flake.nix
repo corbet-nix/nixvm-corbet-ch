@@ -70,8 +70,14 @@
           config.nixvm.cwld.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.cwld;
         };
 
+      # The VM tree of a host (`<pool>/<root>/<purpose>/<os>`), declared once as facts: every path, name, dataset declaration, backup pair and device
+      # owner derived (`nixvm.layout.resolved`), plus the golden tool. Off until a host sets `nixvm.layout.enable`; see modules/layout/README.md.
+      nixosModules.layout = ./modules/layout;
+
       packages = forAllSystems (system: {
         cwld = nixpkgs.legacyPackages.${system}.callPackage ./packages/cwld.nix { src = cwld-src; };
+        # a golden VM image's versions: base / accept (a clone promoted into the golden's place, nothing copied) / prune
+        nixvm-golden = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-golden { };
       });
 
       nixosModules.default = {
@@ -102,6 +108,10 @@
       # can ask what a selection resolves to on either plane without evaluating a system.
       lib.toolchain = import ./lib/toolchain.nix { };
       lib.resolve = import ./lib/resolve.nix { inherit lib; };
+
+      # The VM tree as pure data, for planes without the NixOS module (a distro host, Home Manager, a pure dataset catalog):
+      # `lib.layout.layout facts host` is what `nixvm.layout.resolved` holds. Builtins only.
+      lib.layout = import ./lib/layout.nix { };
 
       # EVERY declared system's checks, evaluated from EVERY build platform -- so
       # `checks.x86_64-linux` contains both `eval-tests` (this platform) and
@@ -134,9 +144,23 @@
                 guestsModule = self.nixosModules.guests;
                 archModule = self.systemManagerModules.vm-host;
                 cwldModule = self.nixosModules.cwld;
+                layoutModule = self.nixosModules.layout;
               }).eval-tests;
           }) systems
         )
+        // {
+          # The golden tool RUN against a simulated pool (OpenZFS promote semantics in a stub `zfs`): the weekly accept, five refusals that change
+          # nothing, the retention. A real run, not an eval: python3 and the tool itself, nothing else.
+          golden-tool =
+            nixpkgs.legacyPackages.${buildSystem}.runCommand "nixvm-golden-tool-tests"
+              { nativeBuildInputs = [ nixpkgs.legacyPackages.${buildSystem}.python3 ]; }
+              ''
+                python3 ${./checks/golden/golden-test.py} ${
+                  self.packages.${buildSystem}.nixvm-golden
+                }/bin/nixvm-golden
+                touch $out
+              '';
+        }
       );
 
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-rfc-style);

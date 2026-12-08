@@ -39,3 +39,13 @@ container's init scope, through whose root the executor reaches the container's 
 KUBECONFIG of the GPU workloads, and the instances with their specs and, for a guest that ignores ACPI
 (macOS), the command that makes it halt itself. The unit never cuts a plan: `KillMode=mixed` and a long
 stop timeout, because the process exits after the plan in flight.
+
+## `layout/` — the VM tree of a host
+
+`nixosModules.layout` (not part of `default`; off until `nixvm.layout.enable`) holds a fleet's VMs as facts
+(`nixvm.layout.facts`: hosts with their pool, disk rows `purpose`/`os`/`hosts`/`base`/`volsize`/`owner`/`runtime`,
+the backup pairing) and derives `nixvm.layout.resolved` for this host: every disk is `<pool>/<root>/<purpose>/<os>`
+and is named `<purpose>.<os>.vm.<label>`; the tree's dataset declarations (nixfs catalog shape), the backup source ->
+mirror pairs and the mirrors' declarations, the device-node owners (installed as udev lines). It creates nothing on a
+pool. It also installs the golden tool `nixvm-golden` (`base`, `accept` = a verified clone promoted into the golden's
+place without a copy, `prune`). The pure functions are `lib.layout` of the flake. See `layout/README.md`.
