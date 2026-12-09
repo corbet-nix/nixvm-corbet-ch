@@ -69,6 +69,8 @@ check(p.returncode == 1 and "GuestKey" in p.stdout and "changed" in p.stdout and
 before = open(f"{t}/VARS.fd", "rb").read()
 p = run(*inst)
 check(p.returncode == 1 and "REFUSED" in p.stderr and open(f"{t}/VARS.fd", "rb").read() == before, f"install refuses over a drifted store: {p.stderr}")
+p = run(*inst, "--keep-on-drift")
+check(p.returncode == 3 and "KEPT" in p.stderr and open(f"{t}/VARS.fd", "rb").read() == before, f"install --keep-on-drift keeps the drifted store: {p.stderr}")
 p = run(*inst, "--force")
 check(p.returncode == 0 and run(*drift).returncode == 0, f"install --force starts over: {p.stderr}")
 

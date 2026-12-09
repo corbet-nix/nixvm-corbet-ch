@@ -12,10 +12,11 @@ A VM's firmware state has three parts:
 
   nixvm-uefi-tpm render DECL.json
       print the virt-fw-vars JSON of the declared variables (DECL: {"boot": [...], "bootOrder": [...]}, see `load_option`).
-  nixvm-uefi-tpm install --declared VARS.fd --carried CARRIED.json --tpm-state STATE.b64 --nvram OUT.fd --tpm-dir DIR [--force]
+  nixvm-uefi-tpm install --declared VARS.fd --carried CARRIED.json --tpm-state STATE.b64 --nvram OUT.fd --tpm-dir DIR [--force | --keep-on-drift]
       a COLD START's state: OUT.fd = the declared store + the carried variables; DIR holds only the carried TPM state (tpm2-00.permall).
       REFUSED, nothing written, when the previous OUT.fd drifted (see `drift`) unless --force: the guest changed something it depends on, and the
-      carried secret has to be captured again before it is thrown away. Never used for a restore from a saved state (that one carries its own).
+      carried secret has to be captured again before it is thrown away; with --keep-on-drift it writes nothing either, says KEPT and exits 3 (a
+      seat that starts on its own last state rather than not at all). Never used for a restore from a saved state (that one carries its own).
   nixvm-uefi-tpm drift --declared VARS.fd --carried CARRIED.json --nvram RUN.fd
       exit 1 and one line per variable when RUN.fd differs from DECLARED + CARRIED in a declared or carried variable, has a NEW variable under a
       carried vendor GUID, or has Secure Boot keys the declaration does not have.
@@ -110,6 +111,10 @@ def cmd_install(a):
     os.makedirs(a.tpm_dir, exist_ok=True)
     if os.path.exists(a.nvram) and not a.force:
         lines = drift_lines(a.declared, a.carried, a.nvram)
+        if lines and a.keep_on_drift:
+            print(f"KEPT: {a.nvram} and {a.tpm_dir} drifted from the declaration and the carried secret ({'; '.join(lines)}): the VM starts on its own last "
+                  "state; capture it again (nixvm-uefi-tpm capture, sops set)", file=sys.stderr)
+            sys.exit(3)
         if lines:
             die(f"{a.nvram} drifted from the declaration and the carried secret: " + "; ".join(lines)
                 + ". Capture it again (nixvm-uefi-tpm capture, sops set) or start over with --force")
@@ -162,7 +167,9 @@ def main():
     i = sub.add_parser("install")
     for n in ("--declared", "--carried", "--tpm-state", "--nvram", "--tpm-dir"):
         i.add_argument(n, required=True)
-    i.add_argument("--force", action="store_true")
+    g = i.add_mutually_exclusive_group()
+    g.add_argument("--force", action="store_true")
+    g.add_argument("--keep-on-drift", action="store_true")
     d = sub.add_parser("drift")
     for n in ("--declared", "--carried", "--nvram"):
         d.add_argument(n, required=True)
