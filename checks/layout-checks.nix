@@ -153,6 +153,69 @@ let
   ];
   boarded = evalNixos (withFacts boardFacts { firmwareDir = "/firmware"; });
   bb = boarded.nixvm.layout.resolved;
+  # THE OS RULE: the same fleet as one row per OS; mac has no headless and win no dev-0, both named as exceptions
+  kvm = {
+    user = "root";
+    group = "kvm";
+  };
+  osFacts = removeAttrs facts [ "disks" ] // {
+    purposes = [
+      { purpose = "golden"; required = true; }
+      { purpose = "headless"; required = true; }
+      { purpose = "dev-0"; required = true; runtime = true; owner = kvm; }
+      { purpose = "cache"; owner = kvm; }
+      { purpose = "inputs"; kind = "filesystem"; }
+    ];
+    os = [
+      {
+        os = "win";
+        hosts = [ "big" ];
+        disks = {
+          golden = { hosts = [ "big" "lap" ]; volsize = 4096 * 1024; };
+          headless = { hosts = [ "big" "lap" ]; base = "v5"; owner = { user = "alice"; group = "disk"; }; };
+        };
+      }
+      {
+        os = "mac";
+        hosts = [ "big" ];
+        disks = {
+          golden.volsize = 8192 * 1024;
+          dev-0.base = "v6";
+          cache.volsize = 64 * 1024;
+          inputs = { };
+        };
+      }
+    ];
+    exceptions = [
+      { os = "win"; purpose = "dev-0"; reason = "example: no clone"; }
+      { os = "mac"; purpose = "headless"; reason = "example: no seat"; domains = [ "mac-seat" ]; }
+    ];
+  };
+  onOs =
+    f: host: extra:
+    evalNixos [
+      layoutModule
+      {
+        nixvm.layout = {
+          enable = true;
+          inherit host;
+          facts = f;
+        } // extra;
+      }
+    ];
+  osBig = (onOs osFacts "big" { }).nixvm.layout.resolved;
+  osLap = (onOs osFacts "lap" { }).nixvm.layout.resolved;
+  osFails = f: extra: buildFails [
+    layoutModule
+    {
+      nixvm.layout = {
+        enable = true;
+        host = "big";
+        facts = f;
+      } // extra;
+    }
+  ];
+  withDomains = f: f // { os = map (o: if o.os == "win" then o // { disks = o.disks // { headless = o.disks.headless // { domains = [ "seat" ]; }; }; } else o) f.os; };
   withDisks = disks: [
     layoutModule
     {
@@ -295,4 +358,33 @@ in
   (check "layout/an-unknown-board-is-refused" (buildFails (
     withFacts (boardFacts // { boards = { }; }) { }
   )) "")
+  (check "os-rule/the-os-rows-derive-the-same-tree-in-the-same-order" (
+    osBig.disks == big.disks && osLap.disks == lap.disks && osBig.catalog == big.catalog && osBig.udevRules == big.udevRules && osBig.errors == [ ]
+  ) (toString (map (r: "${r.purpose}/${r.os}") osBig.disks)))
+  (check "os-rule/the-pure-library-derives-what-the-module-does" (
+    map (r: "${r.purpose}/${r.os}") (pure.layout (osFacts // { hosts = facts.hosts // { big = facts.hosts.big // { label = "big"; }; }; }) "lap").disks
+    == map (r: "${r.purpose}/${r.os}") osLap.disks
+  ) "")
+  (check "os-rule/a-missing-required-purpose-is-refused" (osFails (
+    osFacts // { exceptions = lib.tail osFacts.exceptions; }
+  ) { }) "")
+  (check "os-rule/a-stale-exception-is-refused" (osFails (
+    osFacts // { exceptions = osFacts.exceptions ++ [ { os = "mac"; purpose = "golden"; reason = "stale"; } ]; }
+  ) { }) "")
+  (check "os-rule/a-disk-row-beside-the-os-rows-is-refused" (osFails (
+    osFacts // { disks = [ { purpose = "test-a"; os = "win"; hosts = [ "big" ]; } ]; }
+  ) { }) "")
+  (check "os-rule/a-purpose-outside-the-list-is-refused" (osFails (
+    osFacts // { os = map (o: if o.os == "mac" then o // { disks = o.disks // { test-a = { }; }; } else o) osFacts.os; }
+  ) { }) "")
+  (check "os-rule/an-exception-for-an-unknown-os-is-refused" (osFails (
+    osFacts // { exceptions = osFacts.exceptions ++ [ { os = "bsd"; purpose = "golden"; reason = "x"; } ]; }
+  ) { }) "")
+  (check "os-rule/defined-domains-match-the-rows-and-the-exceptions" (
+    (onOs (withDomains osFacts) "big" { domains = [ "seat" ]; }).nixvm.layout.resolved.errors == [ ]
+    && builtins.length (onOs (withDomains osFacts) "big" { domains = [ "seat" ]; }).assertions > 0
+    && !(osFails (withDomains osFacts) { domains = [ "seat" ]; })
+  ) "")
+  (check "os-rule/a-domain-no-row-lists-is-refused" (osFails (withDomains osFacts) { domains = [ "seat" "stray" ]; }) "")
+  (check "os-rule/a-listed-domain-no-module-defines-is-refused" (osFails (withDomains osFacts) { domains = [ ]; }) "")
 ]

@@ -8,7 +8,16 @@
 #
 # Facts (the consumer's private data; nixosModules.layout takes the same shape as `nixvm.layout.facts`):
 #   hosts.<name>   = { pool; root ? "vm"; label ? <name>; }          the pool the host's tree is in, and the host label of its VM names
-#   disks          = [ { purpose; os; hosts = [ <name> ... ];        one row per disk, on every host it lists
+#   purposes       = [ { purpose; required ? false;                  THE OS RULE: the purposes in order; a `required` one must exist for every OS row
+#                        kind ? ; runtime ? ; owner ? ; } ]           on each host of that row (or be named in `exceptions`); the other fields are the
+#                                                                     defaults of every disk of that purpose
+#   os             = [ { os; hosts = [ <name> ... ];                 one row per operating system: its disks by purpose, each a disk row's fields
+#                        disks.<purpose> = { hosts ? ; kind ? ;       (below) without purpose/os; `hosts` defaults to the OS row's. The rule derives
+#                          base ? ; volsize ? ; domains ? ;           the disk rows from them: for each purpose in order, for each OS row in order.
+#                          runtime ? ; owner ? ; board ? ; }; } ]     With OS rows, `disks` must be empty (no disk outside the rule).
+#   exceptions     = [ { os; purpose; reason; domains ? [ ]; } ]     a required purpose an OS does not have, with the reason; `domains`: domains a
+#                                                                     row lists that no module defines because of it. A stale one is an error.
+#   disks          = [ { purpose; os; hosts = [ <name> ... ];        one row per disk, on every host it lists (the form without OS rows)
 #                        kind ? "volume";                           "volume" (a zvol) | "filesystem" (files: installer media, ...)
 #                        base ? null;                               "v<N>": the version of golden/<os> a clone is made from
 #                        volsize ? null;                            bytes; a clone without one has its golden's
@@ -32,6 +41,8 @@
 let
   inherit (builtins)
     filter
+    any
+    concatMap
     elem
     head
     length
@@ -51,6 +62,68 @@ let
     owner = null;
     board = null;
   };
+
+  # a typed row's unset fields are null: drop them so the defaults below them apply
+  setOnly = a: removeAttrs a (filter (n: a.${n} == null) (attrNames a));
+
+  # THE OS RULE: the disk rows of the OS rows, for each purpose in order, for each OS row in order
+  osDisks =
+    facts:
+    concatMap (
+      p:
+      concatMap (
+        o:
+        if (o.disks or { }) ? ${p.purpose} then
+          [
+            (
+              {
+                inherit (p) purpose;
+                inherit (o) os hosts;
+              }
+              // setOnly (removeAttrs p [ "purpose" "required" ])
+              // setOnly o.disks.${p.purpose}
+            )
+          ]
+        else
+          [ ]
+      ) (facts.os or [ ])
+    ) (facts.purposes or [ ]);
+
+  # the rule's checks for one host, both directions: every OS row has every required purpose (or a named exception), and nothing exists that the rule
+  # did not produce (no disk row beside OS rows, no purpose outside `purposes`, no exception without a missing disk)
+  osErrors =
+    facts: host:
+    let
+      oses = facts.os or [ ];
+      purposes = facts.purposes or [ ];
+      exceptions = facts.exceptions or [ ];
+      onames = map (o: o.os) oses;
+      pnames = map (p: p.purpose) purposes;
+      derived = osDisks facts;
+      hasOn = os: purpose: any (r: r.os == os && r.purpose == purpose && elem host r.hosts) derived;
+      hasAny = os: purpose: any (r: r.os == os && r.purpose == purpose) derived;
+      excepted = os: purpose: any (e: e.os == os && e.purpose == purpose) exceptions;
+      dupes = filter (n: length (filter (m: m == n) onames) > 1) onames;
+    in
+    (if oses != [ ] && (facts.disks or [ ]) != [ ] then [ "disk rows beside the OS rows: every disk must come from an OS row" ] else [ ])
+    ++ map (n: "more than one OS row '${n}'") dupes
+    ++ concatMap (
+      o:
+      map (n: "OS row ${o.os}: purpose '${n}' is not in `purposes`") (filter (n: !elem n pnames) (attrNames (o.disks or { })))
+    ) oses
+    ++ concatMap (
+      o:
+      if elem host o.hosts then
+        map (p: "OS row ${o.os} has no ${p.purpose} disk on ${host} and no exception names it") (
+          filter (p: (p.required or false) && !hasOn o.os p.purpose && !excepted o.os p.purpose) purposes
+        )
+      else
+        [ ]
+    ) oses
+    ++ map (e: "exception ${e.os}/${e.purpose} names no OS row or no purpose") (
+      filter (e: !elem e.os onames || !elem e.purpose pnames) exceptions
+    )
+    ++ map (e: "exception ${e.os}/${e.purpose} is stale: the disk exists") (filter (e: hasAny e.os e.purpose) exceptions);
 
   # the per-host view of the fleet's facts
   forHost =
@@ -73,8 +146,10 @@ let
       }
       // (facts.update or { });
       disks = map (r: removeAttrs (rowDefaults // r) [ "hosts" ]) (
-        filter (r: elem host (r.hosts or [ ])) (facts.disks or [ ])
+        filter (r: elem host (r.hosts or [ ])) ((facts.disks or [ ]) ++ osDisks facts)
       );
+      errors = osErrors facts host;
+      exceptions = facts.exceptions or [ ];
       backup =
         if elem host (b.hosts or [ ]) then
           {
@@ -138,7 +213,7 @@ let
         "replication target of ${what}: created by zfs receive (the backup plan's first send), not by the convergence service";
     in
     rec {
-      inherit (v) host pool label boards update;
+      inherit (v) host pool label boards update errors exceptions;
       disks = v.disks;
       root = "/${treeRoot}";
       row = find;
@@ -275,7 +350,7 @@ let
     };
 in
 {
-  inherit forHost resolve;
+  inherit forHost resolve osDisks;
   # the one call most consumers want: the resolved view of `host` in `facts`
   layout = facts: host: resolve (forHost facts host);
 }

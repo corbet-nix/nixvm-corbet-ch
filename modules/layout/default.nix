@@ -188,6 +188,52 @@ let
       };
     };
   };
+  # THE OS RULE (lib/layout.nix): one row per operating system, its disks by purpose; unset fields stay null and take the purpose's defaults
+  nameType = types.strMatching "[a-z][a-z0-9-]*";
+  osDiskType = types.submodule {
+    options = {
+      hosts = mkOption { type = types.nullOr (types.listOf types.str); default = null; description = "The hosts that have this disk (default: the OS row's)."; };
+      kind = mkOption { type = types.nullOr (types.enum [ "volume" "filesystem" ]); default = null; description = "A zvol, or a filesystem."; };
+      base = mkOption {
+        type = types.nullOr (types.strMatching "v[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}");
+        default = null;
+        description = "The version of golden/<os> a clone is made from.";
+      };
+      volsize = mkOption { type = types.nullOr types.ints.positive; default = null; description = "Bytes; a clone without one has its golden's."; };
+      domains = mkOption { type = types.nullOr (types.listOf types.str); default = null; description = "The hypervisor domains that open the disk."; };
+      runtime = mkOption { type = types.nullOr types.bool; default = null; description = "Made and destroyed by a tool at run time."; };
+      owner = mkOption { type = types.nullOr ownerType; default = null; description = "Device-node ownership of the zvol."; };
+      board = mkOption { type = types.nullOr types.str; default = null; description = "The VM configuration (facts.boards) the disk's domains boot with."; };
+    };
+  };
+  osType = types.submodule {
+    options = {
+      os = mkOption { type = nameType; description = "The operating system's short name (win, mac, bsd, lnx, ...)."; };
+      hosts = mkOption { type = types.listOf types.str; description = "The hosts its VMs run on: there every required purpose must exist (or be an exception)."; };
+      disks = mkOption { type = types.attrsOf osDiskType; default = { }; description = "Its disks, by purpose."; };
+    };
+  };
+  purposeType = types.submodule {
+    options = {
+      purpose = mkOption { type = nameType; description = "The purpose (golden, headless, gpu, dev-<N>, cache, inputs, ...)."; };
+      required = mkOption { type = types.bool; default = false; description = "Every OS row must have it on each of its hosts (or name it in `exceptions`)."; };
+      kind = mkOption { type = types.nullOr (types.enum [ "volume" "filesystem" ]); default = null; description = "Default kind of its disks."; };
+      runtime = mkOption { type = types.nullOr types.bool; default = null; description = "Default for its disks."; };
+      owner = mkOption { type = types.nullOr ownerType; default = null; description = "Default device-node ownership of its disks."; };
+    };
+  };
+  exceptionType = types.submodule {
+    options = {
+      os = mkOption { type = types.str; description = "The OS row."; };
+      purpose = mkOption { type = types.str; description = "The required purpose it does not have."; };
+      reason = mkOption { type = types.str; description = "Why (a named exception, or a decision still pending)."; };
+      domains = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Domains a row lists that no module defines because of this exception.";
+      };
+    };
+  };
   hostType = types.submodule {
     options = {
       pool = mkOption {
@@ -215,7 +261,22 @@ let
       disks = mkOption {
         type = types.listOf diskType;
         default = [ ];
-        description = "One row per disk.";
+        description = "One row per disk (the form without OS rows; empty when `os` is used).";
+      };
+      purposes = mkOption {
+        type = types.listOf purposeType;
+        default = [ ];
+        description = "The OS rule's purposes, in order (lib/layout.nix).";
+      };
+      os = mkOption {
+        type = types.listOf osType;
+        default = [ ];
+        description = "One row per operating system; the disk rows are derived from them (lib/layout.nix).";
+      };
+      exceptions = mkOption {
+        type = types.listOf exceptionType;
+        default = [ ];
+        description = "The required purposes an OS row does not have, each with its reason.";
       };
       boards = mkOption {
         type = types.attrsOf boardType;
@@ -278,6 +339,10 @@ let
     inherit uefiVars;
   };
   boardRows = lib.filter (r: r.board != null) view.disks;
+  rowDomains = lib.unique (lib.concatMap (r: r.domains) view.disks);
+  excusedDomains = lib.concatMap (e: e.domains) facts.exceptions;
+  undefinedDomains = lib.filter (d: !(lib.elem d cfg.domains) && !(lib.elem d excusedDomains)) rowDomains;
+  unlistedDomains = lib.filter (d: !(lib.elem d rowDomains)) cfg.domains;
   keys = map (r: "${r.purpose}/${r.os}") view.disks;
   dupes = lib.unique (lib.filter (k: lib.count (x: x == k) keys > 1) keys);
 in
@@ -308,6 +373,11 @@ in
       default = pkgs.callPackage ../../packages/nixvm-uefi-tpm { };
       defaultText = lib.literalExpression "nixvm's nixvm-uefi-tpm";
       description = "The UEFI/TPM state tool (its `vars` builds the declared stores).";
+    };
+    domains = mkOption {
+      type = types.nullOr (types.listOf types.str);
+      default = null;
+      description = "The hypervisor domains this host's own modules define (each module adds its own). When set, every one must be listed by a row and every row's domain must be defined here or named by an exception: nothing exists that the facts did not declare.";
     };
     firmwareDir = mkOption {
       type = types.nullOr types.str;
@@ -343,6 +413,14 @@ in
       {
         assertion = lib.all (b: !b.uefi.secureBoot && !b.uefi.enrolledKeys) (lib.attrValues facts.boards);
         message = "nixvm.layout: Secure Boot and enrolled keys are not built into a declared store yet (nixvm-uefi-tpm vars)";
+      }
+      {
+        assertion = view.errors == [ ];
+        message = "nixvm.layout: the OS rule on ${cfg.host}: ${lib.concatStringsSep "; " view.errors}";
+      }
+      {
+        assertion = cfg.domains == null || (undefinedDomains == [ ] && unlistedDomains == [ ]);
+        message = "nixvm.layout: domains on ${cfg.host}: listed by a row but defined by no module and named by no exception: [${lib.concatStringsSep " " undefinedDomains}]; defined but listed by no row: [${lib.concatStringsSep " " (if cfg.domains == null then [ ] else unlistedDomains)}]";
       }
       {
         assertion = !(lib.elem cfg.host facts.backup.hosts) || facts.backup.root != null;

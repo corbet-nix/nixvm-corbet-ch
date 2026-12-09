@@ -17,6 +17,26 @@ once, as facts (`nixvm.layout.facts`: hosts, disk rows, backup), and reads every
 The same functions are `lib.layout` of the flake (`(nixvm.lib.layout facts "host")`), for a plane that has no NixOS module system (a distro host via
 system-manager, a Home Manager module, a pure dataset catalog).
 
+## The OS rule: one row per operating system
+
+A fleet that runs the same kinds of VM for every operating system declares them as a rule instead of a disk list:
+
+| Fact | What it says |
+|---|---|
+| `purposes` | the purposes in order; `required = true` means every OS row must have it on each of its hosts; the other fields (`kind`, `runtime`, `owner`) are the defaults of every disk of that purpose |
+| `os` | one row per operating system: `os`, `hosts`, and `disks.<purpose>` with a disk row's fields (`hosts` defaults to the OS row's) |
+| `exceptions` | a required purpose an OS row does not have, with its `reason`; `domains` lists domains a row names that no module defines because of it |
+
+The library derives the disk rows from them, for each purpose in order and for each OS row in order. `osErrors` checks both directions, and the module asserts the result:
+
+- every OS row has every required purpose on each of its hosts, or an exception names it;
+- no disk row sits beside the OS rows;
+- no OS row uses a purpose outside `purposes`;
+- no exception names an unknown OS or purpose;
+- no exception is stale (the disk it excuses exists).
+
+With `nixvm.layout.domains` set (each consumer module adds the domains it defines), every defined domain must be listed by a row, and every listed domain must be defined or named by an exception. Tested by `checks/layout-checks.nix` (`os-rule/*`).
+
 ## Versions of a golden: freeze, then update
 
 A golden's versions are its snapshots: `@v<N>` (cut by hand earlier; the tool never prunes them) and `@YYYY-MM-DD` (the daily FREEZE: the golden as
