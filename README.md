@@ -1,165 +1,412 @@
 # nixvm
 
-**A declarative home for VM workloads: libvirt/QEMU-KVM as a host stance — on NixOS and on
-distro hosts via system-manager — and persistent guest VMs as data.**
+`nixvm` is a Nix flake that declares a libvirt/QEMU-KVM hypervisor host and the
+persistent guest VMs it runs. It is one of the `nix*` repositories that each own
+one concern of a NixOS fleet: `nixvm` owns the hypervisor host stance, the guest
+definitions as data, the VM-tree layout facts, and the deployment of the `cwld`
+workload runtime.
 
-Most deployments end up with bare metal and a container orchestrator, and nothing in between.
-`nixvm` is that third substrate: a machine that hosts real virtual machines — the persistent
-kind with their own identity and storage, and the ad-hoc kind you spin up on a laptop because
-you need one for an afternoon.
+The host stance is written once in a platform-neutral policy file and delivered twice:
+to NixOS as `virtualisation.libvirtd`, and to a distro host managed by
+[system-manager](https://github.com/numtide/system-manager) as published pacman/AUR
+package lists that the host's own reconciler consumes. Guest definitions are NixOS-only
+and render libvirt domain XML kept applied with `virsh define` and `virsh autostart`.
+`modules/vm-host` and `modules/guests` never start, stop, reboot, or migrate a guest;
+`modules/cwld` deploys `cwld follow`, which executes the conductor's plans for the
+instances it manages, including their start and stop.
 
-## The pitch
+## Where it sits in the family
 
-Running libvirt/QEMU-KVM by hand is easy and exactly what gets forgotten about a year
-later: which bridge a guest was on, whether its disk was a zvol or a file, whether
-autostart was ever set, and — the one that costs real disk — which of QEMU's thirty
-target architectures the box ended up carrying. `nixvm` packages the two questions that
-matter as one small pair of modules:
+The flake takes these inputs:
 
-- **Can this host run guests at all?** (`modules/vm-host`) — the daemon, a QEMU built for
-  the architectures the host actually asked for, optional tooling, the bridge guest network
-  devices attach to, aliases for remote libvirtd instances, optional file-backed storage
-  pools. Every fact this module reads (a bridge, a directory) already exists; it never
-  partitions, formats, or creates anything.
-- **What guests does it run?** (`modules/guests`) — per-guest disks/network/firmware/
-  tpm/graphics/autostart as typed options, rendered to a real libvirt domain XML
-  document and kept declared (`virsh define`, `virsh autostart`) on every activation.
-  The RAM/CPU resource envelope is deliberately not one of this module's own options —
-  it's read from `nixhost.environments.<name>.resources`, matched by name, so the one
-  place that sums every environment's claim against what a host actually has stays the
-  only place that does. See `modules/guests/README.md`'s "The resource envelope"
-  section.
+| Input | Kind | Used for |
+|---|---|---|
+| `nixpkgs` | flake input (`nixos-unstable`) | the package set for both planes |
+| `nixhost` | family flake input | only `lib.probeFact`, the shared defensive-read helper used by `modules/guests` |
+| `cwld-src` | non-flake source input | built as `packages.<system>.cwld` from its committed `Cargo.lock` |
 
-Neither module starts, stops, or reboots a guest. Declaring a guest's definition is
-this repo's job; deciding when it actually runs is the operator's.
+No sibling `nix*` repository lists `nixvm` as a flake input, and `nixvm` imports no
+sibling module. Composition with the family happens through option namespaces at
+evaluation time:
 
-## Two planes, one policy
+- `nixvm.guests.<name>` reads its RAM and vCPU envelope from
+  `nixhost.environments.<name>.resources`; the `nixhost` module must be imported into
+  the same configuration for that read to resolve.
+- `nixvm.host.archPackages` and `nixvm.host.aurPackages` are published for a distro
+  host's own package reconciler (the source comment shows wiring them to
+  `nixarch.packages.pacman` and `nixarch.packages.aur`).
+- `nixvm.cwld` expects the conductor daemon `cdct` (from `nixgpu`) on the same host,
+  and `nixvm.cwld.follow` expects the GPU inventory that `nixgpu` renders.
 
-`vm-host` serves NixOS **and** any distro host managed by
-[system-manager](https://github.com/numtide/system-manager). Those are two separate
-`evalModules` runs with no option in common: NixOS has `virtualisation.libvirtd`;
-system-manager has no `virtualisation` namespace at all, no `boot`, and no `fileSystems`.
-So the policy is written once (`modules/vm-host/vm-host.nix`) and delivered twice — as
-`virtualisation.libvirtd` on NixOS, and as a published pacman/AUR package list on a distro
-host, where nixvm installs nothing and the host's own reconciler does the work.
+## Flake outputs
 
-The claim "the distro backend sets nothing NixOS-only" is enforced rather than asserted:
-`nix flake check` evaluates it against a stand-in for system-manager's option surface, so
-reaching for an option that plane does not have fails the check. The same group proves the
-stand-in is strict, so none of it can pass vacuously.
+| Output | What it is |
+|---|---|
+| `nixosModules.vm-host` | the NixOS delivery of the hypervisor stance (`modules/vm-host/nixos.nix`) |
+| `nixosModules.guests` | guest definitions as data (`modules/guests`), NixOS only |
+| `nixosModules.cwld` | the `cwld` workload runtime deployment (`modules/cwld`), with `nixvm.cwld.package` defaulted to `packages.<system>.cwld` |
+| `nixosModules.layout` | the VM-tree layout facts (`modules/layout`) |
+| `nixosModules.default` | `vm-host` and `guests` together |
+| `systemManagerModules.vm-host` | the system-manager delivery of the hypervisor stance (`modules/vm-host/arch.nix`) |
+| `systemManagerModules.default` | the same module as `vm-host` |
+| `packages.<system>.cwld` | the `cwld` runtime, built from the locked `cwld-src` input |
+| `packages.<system>.nixvm-golden` | the golden-image version tool (`base`, `accept`, `prune`) |
+| `lib.mkDomainXML` | the pure domain-XML renderer used by `guests` |
+| `lib.toolchain` | the package and architecture catalogue (`lib/toolchain.nix`) |
+| `lib.resolve` | the pure channel resolution (`lib/resolve.nix`) |
+| `lib.layout` | the pure VM-tree derivation (`lib/layout.nix`) |
+| `checks.<system>.*` | the evaluation checks and the `golden-tool` run; see below |
+| `formatter.<system>` | `nixfmt-rfc-style` |
 
-`modules/guests` is NixOS-only, and that is a boundary rather than an omission — it renders
-`virsh define` units against `virtualisation.libvirtd.package` and reads a resource envelope
-from `nixhost`. A distro host runs guests it made by hand.
+## Options
 
-## Decisions this repo has already made
+### `nixvm.host` — the hypervisor stance (`modules/vm-host`)
 
-- **libvirt + QEMU/KVM**, not `microvm.nix` and not `cloud-hypervisor`. The driving
-  workload is a Windows guest: a Windows kernel needs a real VM, and both of those
-  alternatives target minimal Linux guests — neither is a Windows host.
-- **The host's own architecture, and nothing else, unless asked.** `qemu-full` on Arch and
-  the top-level `qemu` in nixpkgs both build every target QEMU has — roughly 600 MiB of
-  emulators and firmware for architectures nobody on the box owns hardware for. The default
-  here is the x86-only path on both planes; foreign architectures are named one at a time in
-  `nixvm.host.foreignArchitectures`.
-- **No GPU passthrough.** The host's discrete GPU is shared platform hardware other
-  workloads depend on; a VM cannot hold a device exclusively and still share it. The
-  guest this repo was built for is reached over RDP, which needs no GPU inside the
-  guest at all. This is not deferred scope — see `modules/vm-host`'s own SCOPE block
-  for why it would need re-litigating, not just an option added, to change.
-- **zvol-backed guest disks are the PRIMARY storage mode** — a zvol handed to a guest
-  directly as a raw block device, no libvirt storage pool involved. File-backed qcow2
-  disks (`nixvm.host.storagePools`) are the secondary mode.
-- **Bridged networking for DECLARED guests, onto an existing host bridge this repo never
-  creates.** A host with no bridge at all is still a complete configuration, though: that
-  is every laptop on wireless, and its ad-hoc guests use libvirt's own default NAT network.
-  The bridge requirement therefore belongs to the guest that needs one, not to the host.
-- **A remote hypervisor is a URI, not a package.** `qemu+ssh://` needs nothing installed on
-  either end beyond libvirt itself, so `nixvm.host.remotes` is configuration —
-  rendered as libvirt's own `uri_aliases`, to the path the local libvirt's `sysconfdir`
-  actually points at, which is not the same path on both planes.
-- **A known gotcha, encoded, not just remembered**: a zvol used under a foreign
-  filesystem (e.g. a file-backed storage pool's directory) needs the `nossd` mount
-  option, or btrfs applies SSD heuristics on top of a device already doing its own
-  copy-on-write allocation. `nixvm.host.storagePools.<name>.zvolBacked` turns this into
-  an eval-time assertion instead of a rediscovered incident — see
-  [docs/gotchas.md](docs/gotchas.md).
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixvm.host.enable` | `bool` | `false` | Make this machine a libvirt/QEMU-KVM hypervisor host. |
+| `nixvm.host.foreignArchitectures` | list of enum: `aarch64`, `alpha`, `arm`, `avr`, `hppa`, `loongarch64`, `m68k`, `microblaze`, `mips`, `or1k`, `ppc`, `riscv`, `rx`, `s390x`, `sh4`, `sparc`, `tricore`, `xtensa` | `[ ]` | Guest architectures other than the host's own that QEMU should emulate. |
+| `nixvm.host.tools` | list of enum: `manager`, `installer`, `viewer`, `images`, `cloudInit`, `osinfo` | `[ ]` | Optional virtualisation tooling to install. |
+| `nixvm.host.bridge` | `nullOr str` | `null` | Existing host bridge that guest network devices attach to by default; this module never creates it. |
+| `nixvm.host.remotes` | `attrsOf submodule` | `{ }` | Remote libvirtd instances addressable by a short alias, rendered as libvirt `uri_aliases`. |
+| `nixvm.host.remotes.<name>.uri` | `str` | required | The libvirt connection URI the alias resolves to. |
+| `nixvm.host.storagePools` | `attrsOf submodule` | `{ }` | Optional file-backed libvirt storage pools. |
+| `nixvm.host.storagePools.<name>.path` | `str` | required | Absolute directory the pool serves disk images from; it must already exist. |
+| `nixvm.host.storagePools.<name>.autostart` | `bool` | `true` | Whether libvirt starts the pool at libvirtd startup. |
+| `nixvm.host.storagePools.<name>.zvolBacked` | `bool` | `false` | Whether `path` sits on a filesystem backed by a ZFS zvol; on NixOS this enables the `nossd` mount-option assertion. |
+| `nixvm.host.want` | `listOf attrs` | read-only, internal | Resolved catalogue entries consumed by a platform backend. |
+| `nixvm.host.archPackages` | `listOf str` | read-only | The stance as official-repo pacman names, empty when `enable` is false. |
+| `nixvm.host.aurPackages` | `listOf str` | read-only | Selections that live in the AUR rather than an official repo. |
+| `nixvm.host.nixpkgsPackages` | `listOf str` | read-only | nixpkgs attribute names a NixOS host installs into `environment.systemPackages`. |
+| `nixvm.host.unavailableOnArch` | `listOf str` | read-only | Selections with no Arch package at all, the only entries an Arch host may install from nixpkgs. |
+| `nixvm.host.qemuTargets` | `listOf str` | read-only, internal | QEMU `--target-list` entries implied by the selected foreign architectures, excluding the host's own. |
 
-## Boundaries — three places this repo could quietly absorb scope, and doesn't
+### `nixvm.guests` — guest definitions (`modules/guests`, NixOS only)
 
-**vs. `nixtest` — nixvm does not run tests, and never will.** This repo hosts
-persistent VMs with identity and storage; it owns the QEMU lifecycle for exactly those
-guests. Ephemeral test VMs are a different domain entirely, owned by nixpkgs itself via
-`pkgs.testers.nixosTest` — a standing decision recorded before this repo existed. The
-two must never share a hypervisor layer: the day `nixvm` offers to "also run the
-tests" is the day both domains rot, because `nixtest` would inherit standing
-infrastructure it was designed not to need, and `nixvm` would inherit a scheduling
-concern that belongs to this project's build/deploy platform, not to a VM-hosting module.
-If you are looking for ephemeral CI test VMs, this is not that repo, on purpose.
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixvm.guests` | `attrsOf submodule` | `{ }` | Persistent guest VM definitions, keyed by guest name. |
+| `nixvm.guests.<name>.cpu.model` | enum: `host-passthrough`, `host-model` | `"host-passthrough"` | CPU model exposed to the guest. |
+| `nixvm.guests.<name>.firmware` | enum: `bios`, `uefi` | `"uefi"` | Firmware the guest boots through. |
+| `nixvm.guests.<name>.clockOffset` | enum: `utc`, `localtime` | `"localtime"` | Emulated RTC epoch offset; the default differs from libvirt's own for Windows guests. |
+| `nixvm.guests.<name>.autostart` | `bool` | `false` | Whether libvirt powers the guest on when the host boots. |
+| `nixvm.guests.<name>.tpm.enable` | `bool` | `false` | Attach an emulated TPM 2.0 device (swtpm). |
+| `nixvm.guests.<name>.graphics.enable` | `bool` | `true` | Attach a libvirt graphical console. |
+| `nixvm.guests.<name>.graphics.type` | enum: `vnc`, `spice` | `"vnc"` | Graphics protocol used when graphics are enabled. |
+| `nixvm.guests.<name>.graphics.listenAddress` | `str` | `"127.0.0.1"` | Address the graphics protocol listens on. |
+| `nixvm.guests.<name>.network.bridge` | `nullOr str` | `null` | Guest-specific bridge; `null` uses `nixvm.host.bridge`. |
+| `nixvm.guests.<name>.network.model` | enum: `virtio`, `e1000e`, `rtl8139` | `"virtio"` | Guest-visible NIC model. |
+| `nixvm.guests.<name>.network.macAddress` | `nullOr str` (MAC-address pattern) | `null` | Pin a MAC address for a stable DHCP lease. |
+| `nixvm.guests.<name>.disks` | `attrsOf submodule` | `{ }` | Disks keyed by the target device name (`vda`, `vdb`, ...). |
+| `nixvm.guests.<name>.disks.<dev>.sourceType` | enum: `zvol`, `file` | `"zvol"` | Raw zvol block device (primary mode) or qcow2 file (secondary mode). |
+| `nixvm.guests.<name>.disks.<dev>.source` | `nullOr str` | `null` | Device path or qcow2 file backing the disk; required in practice. |
+| `nixvm.guests.<name>.disks.<dev>.bus` | enum: `virtio`, `sata` | `"virtio"` | Guest-visible disk controller. |
+| `nixvm.guests.<name>.extraDomainXML` | `lines` | `""` | Raw XML appended inside the guest's `<devices>` element. |
 
-**vs. `nixoffice` — nixoffice is what the guest runs; nixvm is how it's hosted.**
-`nixoffice` describes the documents half of a workstation — office suites, editors,
-viewers — as data a host's own package reconciler consumes. It has no idea whether it
-is running on bare metal or inside a VM, and `nixvm` has no idea what software runs
-inside any guest it hosts. A Windows guest defined here might run an office suite
-configured by `nixoffice`-equivalent tooling *inside itself*; that is entirely outside
-this repo's field of view. Neither repo imports the other.
+### `nixvm.layout` — the VM tree as facts (`modules/layout`)
 
-**vs. `nixk3s` — sibling substrates, not a hierarchy.** `nixk3s` splits "the host
-platform" (`k3s-host`) from "what runs on it" (`tenancy`); `nixvm` mirrors that shape
-exactly (`vm-host` / `guests`) for a different substrate. They compose on the same
-host without either one depending on the other — a host can run k3s, host VMs, both,
-or neither.
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixvm.layout.enable` | `bool` | `false` | Derive this host's VM tree, udev ownership rules, and install the golden tool. |
+| `nixvm.layout.host` | `str` | required | This host's name in `nixvm.layout.facts.hosts`. |
+| `nixvm.layout.facts` | `submodule` | required | The fleet's VM facts. |
+| `nixvm.layout.facts.hosts` | `attrsOf submodule` | required | Every host with a VM tree. |
+| `nixvm.layout.facts.hosts.<name>.pool` | `str` | required | The ZFS pool the host's VM tree lives in. |
+| `nixvm.layout.facts.hosts.<name>.root` | `str` | `"vm"` | The tree's dataset below the pool. |
+| `nixvm.layout.facts.hosts.<name>.label` | `nullOr str` | `null` | Host label in VM names; `null` uses the host name. |
+| `nixvm.layout.facts.disks` | `listOf submodule` | `[ ]` | One row per disk. |
+| `nixvm.layout.facts.disks.*.purpose` | `strMatching [a-z][a-z0-9-]*` | required | What the disk is for (`golden`, `headless`, `gpu`, `dev-<N>`, ...). |
+| `nixvm.layout.facts.disks.*.os` | `strMatching [a-z][a-z0-9-]*` | required | What boots from the disk (`win`, `mac`, `bsd`, `lnx`, ...). |
+| `nixvm.layout.facts.disks.*.hosts` | `listOf str` | required | The hosts that have this disk. |
+| `nixvm.layout.facts.disks.*.kind` | enum: `volume`, `filesystem` | `"volume"` | A zvol, or a filesystem such as installer media. |
+| `nixvm.layout.facts.disks.*.base` | `nullOr strMatching v[0-9]+` | `null` | Version of `golden/<os>` a clone row is made from. |
+| `nixvm.layout.facts.disks.*.volsize` | `nullOr positive int` | `null` | Size in bytes; a clone without one takes its golden's size. |
+| `nixvm.layout.facts.disks.*.domains` | `listOf str` | `[ ]` | Hypervisor domains that open the disk, as data for consumers. |
+| `nixvm.layout.facts.disks.*.runtime` | `bool` | `false` | Made and destroyed at run time: not declared as a dataset and never backed up. |
+| `nixvm.layout.facts.disks.*.owner` | `nullOr submodule` | `null` | Device-node ownership of the zvol, rendered as a udev line. |
+| `nixvm.layout.facts.disks.*.owner.user` | `str` | required | Owner of the zvol's device node. |
+| `nixvm.layout.facts.disks.*.owner.group` | `str` | required | Group of the zvol's device node. |
+| `nixvm.layout.facts.disks.*.owner.mode` | `strMatching 0[0-7]{3}` | `"0660"` | Mode of the zvol's device node. |
+| `nixvm.layout.facts.backup` | `submodule` | see child options | The fleet's backup pairing. |
+| `nixvm.layout.facts.backup.hosts` | `listOf str` | `[ ]` | Hosts whose purposes below are replicated. |
+| `nixvm.layout.facts.backup.purposes` | `listOf str` | `[ ]` | Purposes that are replicated. |
+| `nixvm.layout.facts.backup.root` | `nullOr str` | `null` | Mirror root, `<root>/<purpose>/<os>`. |
+| `nixvm.layout.facts.backup.properties` | `attrsOf str` | `{ }` | Creation-time properties of the mirror hull, inherited by the mirrors. |
+| `nixvm.layout.resolved` | `raw` | read-only | The derived per-host view: paths, names, catalog, backup pairs, udev rules. |
+| `nixvm.layout.package` | `package` | the flake's `nixvm-golden` | The golden tool installed in the system profile and exposed for consumer units. |
 
-**Substrate split.** libvirt/QEMU here is one of five peer substrates: nixvm owns
-the hypervisor host stance plus guest definitions as data (`nixvm.host`,
-`nixvm.guests`; define/autostart only, never power state). Single-host containers
-live in nixpods, nixdocker, and nixlxc; cluster workloads live in nixk3s;
-ephemeral test VMs live in nixtest; none owns another.
+### `nixvm.cwld` — the `cwld` workload runtime deployment (`modules/cwld`)
 
-## What ships
+The module requires `nixvm.host.enable`. It is off by default. In the table below,
+`Default` is the option declaration's own default; the house table after it gives the
+effective per-class value, applied with `mkDefault`.
 
-- **`vm-host`** (`nixosModules.vm-host`, `systemManagerModules.vm-host`) — the hypervisor
-  stance on either plane: the daemon, the architecture-selected QEMU, optional tooling, the
-  declared guest-network bridge, remote-libvirtd aliases, optional file-backed storage
-  pools.
-- **`guests`** (`nixosModules.guests`) — guest VM definitions as data, rendered to
-  libvirt domain XML and kept declared. NixOS only. Always composed alongside `vm-host` —
-  see its own README for why that composition is required, not just conventional.
-- **`nixosModules.default`** — both together, for the common case.
-  **`systemManagerModules.default`** — `vm-host` alone, which is the whole of this repo on
-  that plane.
-- **`lib.mkDomainXML`** — the pure XML-rendering function `guests` is built on,
-  exposed for inspection or reuse without a NixOS evaluation (mirrors `nixfs` exposing
-  its own catalogue).
-- **`lib.toolchain` / `lib.resolve`** — the per-plane package catalogue and the pure
-  channel resolution, so a consumer can ask what a selection resolves to without
-  evaluating a system.
-- **`layout`** (`nixosModules.layout`, `lib.layout`) — the VM tree of a host, `<pool>/<root>/<purpose>/<os>`,
-  declared once as facts (hosts, disk rows, backup pairing); every path, name, version reference, dataset
-  declaration, backup pair and device-node owner is derived from it, so no consumer writes a path twice.
-- **`nixvm-golden`** (`packages.<system>.nixvm-golden`, installed by `layout`) — the versions of a golden image:
-  a golden is never booted or written, its versions are its snapshots `@v<N>`. `base` names the snapshot a new
-  version is cloned from; `accept` makes a verified clone the next version WITHOUT copying a block (the clone is
-  promoted into the golden's place; snapshot names and guids stay, so backup mirrors and incremental sends go on;
-  a send/receive is impossible because a send from a clone's origin is a clone stream); `prune` keeps the newest N
-  and every version in use. It refuses, never forces. The flake check `golden-tool` runs it against a simulated
-  pool with OpenZFS promote semantics. See [modules/layout/README.md](modules/layout/README.md).
-- **[docs/gotchas.md](docs/gotchas.md)** — the zvol/`nossd` incident and the
-  Windows/`localtime` clock offset, written down so neither gets rediscovered.
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixvm.cwld.enable` | `bool` | `false` | Deploy `cwld`, its class data, and the conductor channel convention. |
+| `nixvm.cwld.package` | `package` | set by `nixosModules.cwld` to `packages.<system>.cwld` | The `cwld` package. |
+| `nixvm.cwld.clnxPackage` | `nullOr package` | `null` | The Linux driver (`clnx`); `null` until it is published and wired. |
+| `nixvm.cwld.classes` | `submodule` with `dev`, `desktop`, `ci`, `office` | house rules below | The four classes as data. |
+| `nixvm.cwld.classes.<class>.memory` | `submodule` | house rules below | Memory rule for the class. |
+| `nixvm.cwld.classes.<class>.memory.kind` | enum: `fixed`, `balloon` | house rules below | A fixed claim or a balloon between a floor and a ceiling. |
+| `nixvm.cwld.classes.<class>.memory.fixedMiB` | positive int | `24576` | Fixed claim in MiB (used when `kind = "fixed"`). |
+| `nixvm.cwld.classes.<class>.memory.minMiB` | positive int | `1024` | Balloon floor in MiB (used when `kind = "balloon"`). |
+| `nixvm.cwld.classes.<class>.memory.maxMiB` | positive int | `24576` | Balloon ceiling in MiB (used when `kind = "balloon"`). |
+| `nixvm.cwld.classes.<class>.memory.sizeClassesMiB` | `listOf positive int` | `[ ]` | Sizes an instance may take as its balloon ceiling. |
+| `nixvm.cwld.classes.<class>.persistence` | enum: `persistent`, `ephemeral` | house rules below | Whether the guest survives a job. |
+| `nixvm.cwld.classes.<class>.reset` | enum: `never`, `after_each_job` | house rules below | When the guest is reset. |
+| `nixvm.cwld.classes.<class>.gpu` | enum: `none`, `gpu` | `"none"` | Whether the class takes the GPU. |
+| `nixvm.cwld.classes.<class>.hibernation` | enum: `never`, `when_idle` | `"never"` | Whether the class may hibernate when idle. |
+| `nixvm.cwld.classes.<class>.exec` | `bool` | `false` | Whether the guest exposes command execution (only valid for `ci`). |
+| `nixvm.cwld.classes.<class>.freePageReporting` | `bool` | `false` | Whether free-page reporting is enabled for the class. |
+| `nixvm.cwld.classes.<class>.readinessTimeoutSecs` | positive int | `300` | How long the class waits for the guest to become ready. |
+| `nixvm.cwld.classes.<class>.stopTimeoutSecs` | positive int | `120` | How long a stop may take. |
+| `nixvm.cwld.follow.enable` | `bool` | `false` | Run `cwld follow`, the executor for the plans the conductor grants. |
+| `nixvm.cwld.follow.hostDriver` | `str` | required | Kernel driver the card returns to after a guest. |
+| `nixvm.cwld.follow.inventory` | `path` | `"/etc/nixgpu/gpu-inventory.json"` | GPU inventory rendered by `nixgpu`. |
+| `nixvm.cwld.follow.conductorSocket` | `path` | `"/run/cdct/control.sock"` | The conductor's local control socket. |
+| `nixvm.cwld.follow.libvirtUri` | `str` | `"qemu:///system"` | libvirt connection the GPU guests run on. |
+| `nixvm.cwld.follow.holderWaitSecs` | positive int | `60` | How long the hand-over waits for the card's holders to leave. |
+| `nixvm.cwld.follow.jobTimeoutSecs` | positive int | `120` | How long a systemd start or stop of the desktop session may take. |
+| `nixvm.cwld.follow.render` | `attrsOf anything` | `{ }` | Deployment data rendered as the host file's `render` section. |
+| `nixvm.cwld.follow.reconcile.enable` | `bool` | `false` | Run `cwld reconcile` on host-file changes and at boot. |
+| `nixvm.cwld.follow.argocdNamespace` | `str` | `"argocd"` | Argo CD namespace whose Applications own the GPU workloads. |
+| `nixvm.cwld.follow.kubeconfig` | `nullOr path` | `null` | `KUBECONFIG` for the GPU workloads' cluster; `null` means no pod tenants. |
+| `nixvm.cwld.follow.desktop` | `submodule` | see child options; `unit` is required when `follow` is enabled | Desktop-session hand-over data. |
+| `nixvm.cwld.follow.desktop.unit` | `str` | required | System unit that owns the desktop session holding the card. |
+| `nixvm.cwld.follow.desktop.containerInitProcs` | `nullOr path` | `null` | Init scope's `cgroup.procs` when the session runs in a container. |
+| `nixvm.cwld.follow.desktop.systemBus` | `path` | `"/run/dbus/system_bus_socket"` | System bus socket inside that root. |
+| `nixvm.cwld.follow.desktop.sunshineUnit` | `nullOr str` | `null` | Sunshine's unit when it is separate from the session. |
+| `nixvm.cwld.follow.desktop.sunshineInUserManager` | `bool` | `false` | Whether that Sunshine unit is a user unit. |
+| `nixvm.cwld.follow.instances` | `attrsOf submodule` | `{ }` | Instances the executor starts and stops on this host. |
+| `nixvm.cwld.follow.instances.<name>.spec` | `attrsOf anything` | required | The instance's `cdrv` `InstanceSpec` as data; `id` is the attribute name. |
+| `nixvm.cwld.follow.instances.<name>.cleanStop` | `nullOr (listOf str)` | `null` | Command, program first, that makes a guest ignoring ACPI halt itself. |
+| `nixvm.cwld.follow.instances.<name>.barLimits` | `listOf submodule` | `[ ]` | BARs shrunk before a passthrough bind for a guest that cannot use the full ReBAR window. |
+| `nixvm.cwld.follow.instances.<name>.barLimits.*.bar` | int between 0 and 5 | required | BAR index of the card's GPU function (0 is the VRAM aperture). |
+| `nixvm.cwld.follow.instances.<name>.barLimits.*.mib` | positive int | required | Largest size this guest gets, in MiB. |
+| `nixvm.cwld.follow.ladder` | `submodule` | see child options (`enable = false`) | The live GPU ladder observer. |
+| `nixvm.cwld.follow.ladder.enable` | `bool` | `false` | Enable the live GPU ladder observer. |
+| `nixvm.cwld.follow.ladder.node` | `str` | `config.networking.hostName` | This host's Kubernetes node name. |
+| `nixvm.cwld.follow.ladder.broker` | `nullOr submodule` | `null` | Shared model broker whose events wake the observer. |
+| `nixvm.cwld.follow.ladder.broker.service` | `str` | required | The broker's Kubernetes Service, `namespace/name`. |
+| `nixvm.cwld.follow.ladder.broker.port` | `port` | required | The Service port of the broker's HTTP API. |
+| `nixvm.cwld.follow.ladder.guard` | `nullOr submodule` | `null` | Registration guard for the GPU device plugin. |
+| `nixvm.cwld.follow.ladder.guard.resources` | `listOf str` | required | Extended resources the device plugin must advertise. |
+| `nixvm.cwld.follow.ladder.guard.namespace` | `str` | required | The device plugin pods' namespace. |
+| `nixvm.cwld.follow.ladder.guard.labels` | `str` | required | The device plugin pods' label selector. |
+| `nixvm.cwld.follow.ladder.sampler` | `submodule` | see child options (`enable = true`) | The card sampler. |
+| `nixvm.cwld.follow.ladder.sampler.enable` | `bool` | `true` | Read the card's counters on a timer and report spills to the conductor. |
+| `nixvm.cwld.follow.ladder.sampler.intervalSecs` | positive int | `6` | Seconds between two readings of the card's counters. |
+| `nixvm.cwld.follow.ladder.sampler.gttDeltaBytes` | unsigned int | `67108864` | GTT growth below which a spill is noise, in bytes. |
+| `nixvm.cwld.follow.ladder.sampler.vramFullFraction` | float, greater than 0 and at most 1 | `0.85` | VRAM-used fraction above which the card counts as full. |
+| `nixvm.cwld.hostFile` | `path` | read-only, `"/etc/cwld/host.json"` | Where the rendered host file is installed. |
+| `nixvm.cwld.classFile` | `path` | read-only, `"/etc/cwld/classes.json"` | Where the rendered class data is installed. |
+| `nixvm.cwld.channel` | `submodule` | see child options | The conductor channel convention. |
+| `nixvm.cwld.channel.dir` | `path` | `"/run/cdct/channels"` | Directory of the per-instance channel sockets. |
+| `nixvm.cwld.channel.target` | `str` | `"org.corbet.cdct.0"` | Virtio-serial port name the guest side opens. |
+| `nixvm.cwld.channel.xml` | `functionTo str` | read-only | Instance name to the libvirt `<channel>` element for that instance. |
+| `nixvm.cwld.channel.group` | `str` | `"cdct"` | The conductor's access group. |
 
-## Status
+House class defaults (applied with `mkDefault`, so overriding one field keeps the rest):
 
-**A clean slate, not a migration.** No libvirt state survives from any earlier era; this
-repo starts from an idle KVM stack with nothing defined on top of it. `nix flake check`
-proves the modules compose into a real NixOS system, that the distro backend evaluates
-against system-manager's own option surface and reaches for nothing outside it, that the
-x86-only default resolves to the x86-only QEMU on both planes while a named selection adds
-exactly what was named — and, just as deliberately, that a declared guest with no bridge
-anywhere, a guest missing its memory allocation or its disks, a malformed remote alias, and
-the zvol/`nossd` gotcha with `nossd` actually missing, all fail evaluation by name rather
-than producing something half-formed. Nothing here has yet hosted a guest on real hardware;
-that is the next step, not this one.
+| Class | Memory | Persistence | Reset | GPU | Hibernation | Exec | Free-page reporting | Readiness (s) | Stop (s) |
+|---|---|---|---|---|---|---|---|---|---|
+| `dev` | balloon, 1024–24576 MiB, size classes 8192/12288/16384/24576 | persistent | never | none | never | false | false | 300 | 120 |
+| `desktop` | fixed, 24576 MiB | persistent | never | gpu | never | false | false | 300 | 180 |
+| `ci` | balloon, 2048–16384 MiB | ephemeral | after_each_job | none | never | true | true | 600 | 120 |
+| `office` | balloon, 4096–24576 MiB | persistent | never | none | when_idle | false | true | 300 | 180 |
+
+## Usage
+
+### NixOS, host only
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixvm.url = "git+https://git.corbet.ch/corbet-nix/nixvm-corbet-ch.git?allRefs=1";
+  };
+
+  outputs = { self, nixpkgs, nixvm, ... }: {
+    nixosConfigurations.host-a = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        nixvm.nixosModules.vm-host
+        {
+          nixvm.host = {
+            enable = true;
+            bridge = "br0";
+            tools = [ "manager" "viewer" ];
+            remotes.vmhost.uri = "qemu+ssh://example.org/system";
+            storagePools.images.path = "/var/lib/libvirt/images";
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+### NixOS, host and one guest
+
+```nix
+modules = [
+  nixvm.nixosModules.default
+  # The nixhost module must also be imported into this configuration: the
+  # guest's RAM and vCPU envelope is read from nixhost.environments.<name>.
+  {
+    nixvm.host = {
+      enable = true;
+      bridge = "br0";
+    };
+
+    nixhost.environments.example-guest = {
+      kind = "vm";
+      resources.ram.limitMiB = 4096;
+      resources.cpu.quotaCores = 2;
+    };
+
+    nixvm.guests.example-guest = {
+      autostart = true;
+      disks.vda.source = "/dev/zvol/pool/example-guest";
+      extraDomainXML = ''
+        <serial type='pty'><target port='0'/></serial>
+      '';
+    };
+  }
+];
+```
+
+### system-manager, distro host
+
+```nix
+{ config, ... }:
+{
+  imports = [ nixvm.systemManagerModules.default ];
+
+  nixvm.host = {
+    enable = true;
+    bridge = "br0";
+  };
+
+  # The module publishes package names; the host's own reconciler installs them.
+  nixarch.packages.pacman = config.nixvm.host.archPackages;
+  nixarch.packages.aur = config.nixvm.host.aurPackages;
+}
+```
+
+### Layout facts
+
+```nix
+nixvm.layout = {
+  enable = true;
+  host = "host-a";
+  facts = {
+    hosts.host-a.pool = "tank";
+    disks = [
+      {
+        purpose = "golden";
+        os = "win";
+        hosts = [ "host-a" ];
+        volsize = 4294967296;
+      }
+    ];
+  };
+};
+```
+
+### `cwld` deployment
+
+```nix
+nixvm.cwld = {
+  enable = true;              # requires nixvm.host.enable
+  follow = {
+    enable = true;
+    hostDriver = "amdgpu";
+    desktop.unit = "desktop-session.service";
+  };
+};
+```
+
+## Checks and tests
+
+`checks.<build-system>` is produced for both `x86_64-linux` and `aarch64-linux`. For
+each build system it contains:
+
+| Check | What it verifies |
+|---|---|
+| `eval-tests` | the evaluation suite for that same target platform |
+| `eval-tests-<other-system>` | the same suite evaluated for the other target platform, so one runner proves both |
+| `golden-tool` | a real run of `nixvm-golden` against a simulated ZFS pool |
+
+The `eval-tests` marker derivation fails if any check in the suite fails. The suite
+groups are:
+
+- **Host and guests** — the host-only and one-guest configurations evaluate to
+  `system.build.toplevel`; libvirtd and swtpm are enabled; guest apply units exist and
+  are wanted by `multi-user.target`; the rendered XML contains the expected memory,
+  vCPU, disk source, bridge, firmware, and clock offset; a guest with no disks, an
+  unset disk source, or no host fails evaluation by name.
+- **Storage pools** — apply units are rendered with the declared path, and
+  `autostart = false` reaches the disable flag.
+- **The zvol/`nossd` gotcha** — the assertion passes when `nossd` is present, fails when
+  it is missing, and is not checked when `zvolBacked = false`.
+- **The resource envelope** — missing RAM fails with a named assertion; a fractional
+  `quotaCores` rounds up to a whole vCPU; an absent `quotaCores` omits `<vcpu>`; a
+  `kind` disagreement between `nixvm.guests.<name>` and
+  `nixhost.environments.<name>` fails; a renamed `nixhost.environments` warns exactly
+  once.
+- **Architecture, tools, and remotes** — the default resolves to the host-CPU-only
+  QEMU, opting in adds exactly the named targets, tool selection reaches
+  `systemPackages`, and remote aliases render under `/var/lib/libvirt/libvirt.conf`
+  on NixOS; bad alias names and quotes in URIs fail by name.
+- **The Arch plane** — the system-manager stand-in rejects `virtualisation.*`,
+  `boot.kernelModules`, `fileSystems`, and the NixOS backend; the backend evaluates
+  cleanly, installs nothing from nixpkgs for catalogue rows that have a pacman name,
+  publishes the expected pacman lists, and warns rather than asserting for a
+  `zvolBacked` pool.
+- **Catalogue and resolution** — every entry names itself on both channels, a null
+  nixpkgs attribute is explained, architecture rows carry a pacman name and at least
+  one QEMU target, the host architecture is not selectable, and the pure resolution
+  splits AUR and nixpkgs-only entries correctly.
+- **XML rendering** — the pure `lib.mkDomainXML` output is checked directly for zvol
+  and file disks, TPM, graphics, MAC addresses, BIOS firmware, extra XML, escaping,
+  and the presence or absence of `<vcpu>`.
+- **`cwld`** — the four classes render with the expected fields; the channel XML
+  names the conductor socket; libvirtd is ordered after `cdct.service`; invalid class
+  combinations fail; the follow unit renders the host file and never cuts a plan; the
+  reconcile unit is a restart-triggered oneshot with no timer.
+- **Layout** — paths are `<pool>/<root>/<purpose>/<os>`, names carry the host label, a
+  host sees only its rows, the catalog omits runtime rows and marks goldens read-only,
+  backup sources and mirrors are paired, udev lines are emitted per owned zvol, the
+  pure library agrees with the module, and duplicate rows, an owner on a filesystem,
+  or a base without its golden are refused.
+
+`golden-tool` runs `checks/golden/golden-test.py` against the built
+`packages.<system>.nixvm-golden` binary with a stub `zfs` that models datasets,
+snapshots, origins, clones, holds, local properties, and OpenZFS promote semantics. It
+covers `base`, the weekly `accept` path, five refusals that change nothing, and
+`prune` retention.
+
+Run the checks with `nix flake check` (the current system) or
+`nix flake check --all-systems` (both declared systems). The repository's CI selects
+the same Nix checks through `.ci/ccid.toml`: the `verify` job (push and pull request)
+runs the native and list selections, and the manual `heavy` job runs `all-systems`.
+
+## Scope
+
+- `modules/vm-host` declares a hypervisor stance and reads facts that already exist (a
+  bridge, a directory). It never partitions, formats, or creates a disk, zvol, or
+  filesystem, and it has no GPU-passthrough option.
+- `modules/guests` renders and defines guests; it never starts, stops, reboots, or
+  migrates one, and it has no installer-media option.
+- `modules/guests` is NixOS-only: it renders `virsh` units against
+  `virtualisation.libvirtd.package` and reads its envelope from `nixhost`. There is no
+  `systemManagerModules.guests`.
+- `modules/cwld` deploys the workload runtime; IOMMU/VFIO and the card's PCI functions
+  are hardware facts owned by `nixgpu`.
+- `modules/layout` derives paths, names, dataset declarations, backup pairs, and udev
+  rules. It creates no dataset and touches no pool.
 
 ## Licence
 
