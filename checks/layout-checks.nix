@@ -399,4 +399,7 @@ in
     && osId.board "golden" "mac" == null
     && lib.isDerivation (osId.uefiVars "win")
   ) "")
+  (check "os-rule/the-udev-text-does-not-depend-on-the-row-order" (
+    (onOs (osFacts // { os = lib.reverseList osFacts.os; }) "big" { }).nixvm.layout.resolved.udevRules == osBig.udevRules
+  ) "")
 ]

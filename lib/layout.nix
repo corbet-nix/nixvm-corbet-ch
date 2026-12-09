@@ -43,6 +43,8 @@
 let
   inherit (builtins)
     filter
+    sort
+    lessThan
     any
     concatMap
     elem
@@ -357,12 +359,15 @@ let
             }) (filter (r: elem r.purpose backedUp) declared)
           );
 
-      # the device-node ownership of every volume row that names an owner (one exact udev line per zvol, partitions untouched)
+      # the device-node ownership of every volume row that names an owner (one exact udev line per zvol, partitions untouched), sorted: the text depends
+      # on the rows, never on their order
       udevRules = concatStringsSep "\n" (
-        map (
-          r:
-          ''KERNEL=="zd*", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", SYMLINK=="zvol/${dataset r.purpose r.os}", OWNER="${r.owner.user}", GROUP="${r.owner.group}", MODE="${r.owner.mode}"''
-        ) (filter (r: isVolume r && r.owner != null) v.disks)
+        sort lessThan (
+          map (
+            r:
+            ''KERNEL=="zd*", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", SYMLINK=="zvol/${dataset r.purpose r.os}", OWNER="${r.owner.user}", GROUP="${r.owner.group}", MODE="${r.owner.mode}"''
+          ) (filter (r: isVolume r && r.owner != null) v.disks)
+        )
       );
     };
 in
