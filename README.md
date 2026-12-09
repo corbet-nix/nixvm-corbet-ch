@@ -408,17 +408,10 @@ runs the native and list selections, and the manual `heavy` job runs `all-system
 - `modules/layout` derives paths, names, dataset declarations, backup pairs, and udev
   rules. It creates no dataset and touches no pool.
 
-## Design direction
+## Roadmap
 
-Design decisions for the system this repository is part of. Items under "Planned" are not built yet.
-
-- VM storage is laid out by purpose and OS and generated from a declaration.
-
-Planned:
-
-- GPU desktop VMs are supported per OS.
-- Firmware, UEFI and TPM state are part of the declared VM configuration, not of the image.
-- Golden images are updated as a daily pipeline: snapshot, update, test.
+- Support for declaring UEFI variables, TPM state and board identity as part of the VM configuration rather than of the image.
+- Support for updating golden images as a daily pipeline: snapshot, update, test.
 
 ## Licence
 
