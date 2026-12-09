@@ -62,6 +62,41 @@ let
       };
     };
   };
+  tpmType = types.submodule {
+    options = {
+      model = mkOption { type = types.str; default = "tpm-tis"; description = "The TPM device model."; };
+      version = mkOption { type = types.str; default = "2.0"; description = "The TPM version."; };
+    };
+  };
+  uefiType = types.submodule {
+    options = {
+      code = mkOption {
+        type = types.str;
+        description = "The firmware code file in `firmwareDir` (the build the domain boots).";
+      };
+      varsTemplate = mkOption {
+        type = types.str;
+        description = "That build's empty variable store in `firmwareDir`: the declared store starts from it.";
+      };
+      secureBoot = mkOption { type = types.bool; default = false; description = "Secure Boot."; };
+      enrolledKeys = mkOption { type = types.bool; default = false; description = "Secure Boot keys enrolled in the declared store."; };
+      boot = mkOption {
+        type = types.listOf bootEntryType;
+        default = [ ];
+        description = "The declared boot entries (the firmware adds its own after them).";
+      };
+      bootOrder = mkOption {
+        type = types.listOf (types.ints.between 0 65535);
+        default = [ ];
+        description = "The declared boot order (entry numbers).";
+      };
+      carriedVendors = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "The vendor GUIDs whose variables the guest writes and depends on: kept as the VM's secret (nixvm-uefi-tpm capture), set at each cold start, watched for drift.";
+      };
+    };
+  };
   boardType = types.submodule {
     options = {
       uuid = mkOption {
@@ -83,37 +118,8 @@ let
         default = null;
         description = "The boot disk's serial number.";
       };
-      tpm = {
-        model = mkOption { type = types.str; default = "tpm-tis"; description = "The TPM device model."; };
-        version = mkOption { type = types.str; default = "2.0"; description = "The TPM version."; };
-      };
-      uefi = {
-        code = mkOption {
-          type = types.str;
-          description = "The firmware code file in `firmwareDir` (the build the domain boots).";
-        };
-        varsTemplate = mkOption {
-          type = types.str;
-          description = "That build's empty variable store in `firmwareDir`: the declared store starts from it.";
-        };
-        secureBoot = mkOption { type = types.bool; default = false; description = "Secure Boot."; };
-        enrolledKeys = mkOption { type = types.bool; default = false; description = "Secure Boot keys enrolled in the declared store."; };
-        boot = mkOption {
-          type = types.listOf bootEntryType;
-          default = [ ];
-          description = "The declared boot entries (the firmware adds its own after them).";
-        };
-        bootOrder = mkOption {
-          type = types.listOf (types.ints.between 0 65535);
-          default = [ ];
-          description = "The declared boot order (entry numbers).";
-        };
-        carriedVendors = mkOption {
-          type = types.listOf types.str;
-          default = [ ];
-          description = "The vendor GUIDs whose variables the guest writes and depends on: kept as the VM's secret (nixvm-uefi-tpm capture), set at each cold start, watched for drift.";
-        };
-      };
+      tpm = mkOption { type = tpmType; default = { }; description = "The TPM model and version."; };
+      uefi = mkOption { type = uefiType; description = "The UEFI build and its declared variables."; };
     };
   };
 
@@ -209,6 +215,13 @@ let
   osType = types.submodule {
     options = {
       os = mkOption { type = nameType; description = "The operating system's short name (win, mac, bsd, lnx, ...)."; };
+      # its VM configuration, directly in the row (the fields of a `boards` entry; present when `uuid` is set): every disk of the OS boots with it
+      uuid = mkOption { type = types.nullOr types.str; default = null; description = "The domains' UUID (the SMBIOS system UUID the guest sees); sets the OS row's VM configuration."; };
+      smbios = mkOption { type = types.nullOr (types.attrsOf (types.attrsOf types.str)); default = null; description = "SMBIOS tables the guest sees."; };
+      cards = mkOption { type = types.nullOr (types.listOf types.str); default = null; description = "The network cards' MAC addresses, in slot order."; };
+      diskSerial = mkOption { type = types.nullOr types.str; default = null; description = "The boot disk's serial number."; };
+      tpm = mkOption { type = types.nullOr tpmType; default = null; description = "The TPM model and version."; };
+      uefi = mkOption { type = types.nullOr uefiType; default = null; description = "The UEFI build and declared variables (a `boards` entry's `uefi`)."; };
       hosts = mkOption { type = types.listOf types.str; description = "The hosts its VMs run on: there every required purpose must exist (or be an exception)."; };
       disks = mkOption { type = types.attrsOf osDiskType; default = { }; description = "Its disks, by purpose."; };
     };
@@ -325,7 +338,7 @@ let
   uefiVars =
     name:
     let
-      b = facts.boards.${name} or (throw "nixvm.layout: no board '${name}'");
+      b = view.boards.${name} or (throw "nixvm.layout: no board '${name}'");
     in
     if cfg.firmwareDir == null then
       throw "nixvm.layout: uefiVars needs nixvm.layout.firmwareDir"
@@ -407,11 +420,11 @@ in
         message = "nixvm.layout: a row with a base version needs the golden/<os> row on the same host";
       }
       {
-        assertion = lib.all (r: facts.boards ? ${r.board}) boardRows;
+        assertion = lib.all (r: view.boards ? ${r.board}) boardRows;
         message = "nixvm.layout: a row names a board that facts.boards does not have";
       }
       {
-        assertion = lib.all (b: !b.uefi.secureBoot && !b.uefi.enrolledKeys) (lib.attrValues facts.boards);
+        assertion = lib.all (b: !b.uefi.secureBoot && !b.uefi.enrolledKeys) (lib.attrValues view.boards);
         message = "nixvm.layout: Secure Boot and enrolled keys are not built into a declared store yet (nixvm-uefi-tpm vars)";
       }
       {
@@ -431,6 +444,6 @@ in
       # the VM disks' device nodes (nixvm.layout: the rows that name an owner)
       ${resolved.udevRules}
     '';
-    environment.systemPackages = [ cfg.package ] ++ lib.optional (facts.boards != { }) cfg.uefiPackage;
+    environment.systemPackages = [ cfg.package ] ++ lib.optional (view.boards != { }) cfg.uefiPackage;
   };
 }

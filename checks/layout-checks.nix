@@ -215,6 +215,11 @@ let
       } // extra;
     }
   ];
+  # an OS row that carries its VM configuration directly: every disk of that OS boots with it
+  osIdFacts = osFacts // {
+    os = map (o: if o.os == "win" then o // { inherit (boardFacts.boards.win) uuid smbios cards uefi; } else o) osFacts.os;
+  };
+  osId = (onOs osIdFacts "big" { firmwareDir = "/firmware"; }).nixvm.layout.resolved;
   withDomains = f: f // { os = map (o: if o.os == "win" then o // { disks = o.disks // { headless = o.disks.headless // { domains = [ "seat" ]; }; }; } else o) f.os; };
   withDisks = disks: [
     layoutModule
@@ -387,4 +392,11 @@ in
   ) "")
   (check "os-rule/a-domain-no-row-lists-is-refused" (osFails (withDomains osFacts) { domains = [ "seat" "stray" ]; }) "")
   (check "os-rule/a-listed-domain-no-module-defines-is-refused" (osFails (withDomains osFacts) { domains = [ ]; }) "")
+  (check "os-rule/an-os-rows-own-configuration-applies-to-all-its-disks" (
+    (osId.board "headless" "win").uuid == "00000000-0000-4000-8000-000000000001"
+    && (osId.board "golden" "win").uuid == "00000000-0000-4000-8000-000000000001"
+    && (osId.board "headless" "win").tpm.model == "tpm-tis"
+    && osId.board "golden" "mac" == null
+    && lib.isDerivation (osId.uefiVars "win")
+  ) "")
 ]

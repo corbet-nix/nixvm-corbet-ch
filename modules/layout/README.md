@@ -24,7 +24,7 @@ A fleet that runs the same kinds of VM for every operating system declares them 
 | Fact | What it says |
 |---|---|
 | `purposes` | the purposes in order; `required = true` means every OS row must have it on each of its hosts; the other fields (`kind`, `runtime`, `owner`) are the defaults of every disk of that purpose |
-| `os` | one row per operating system: `os`, `hosts`, and `disks.<purpose>` with a disk row's fields (`hosts` defaults to the OS row's) |
+| `os` | one row per operating system: `os`, `hosts`, and `disks.<purpose>` with a disk row's fields (`hosts` defaults to the OS row's). An OS with a VM configuration carries its fields (`uuid`, `smbios`, `cards`, `diskSerial`, `tpm`, `uefi`) directly in the row; every disk of that OS then boots with it (`resolved.board`, `resolved.uefiVars <os>`) |
 | `exceptions` | a required purpose an OS row does not have, with its `reason`; `domains` lists domains a row names that no module defines because of it |
 
 The library derives the disk rows from them, for each purpose in order and for each OS row in order. `osErrors` checks both directions, and the module asserts the result:

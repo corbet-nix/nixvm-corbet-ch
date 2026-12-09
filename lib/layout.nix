@@ -12,6 +12,8 @@
 #                        kind ? ; runtime ? ; owner ? ; } ]           on each host of that row (or be named in `exceptions`); the other fields are the
 #                                                                     defaults of every disk of that purpose
 #   os             = [ { os; hosts = [ <name> ... ];                 one row per operating system: its disks by purpose, each a disk row's fields
+#                        uuid ? ; smbios ? ; cards ? ; diskSerial ? ;  and, when the OS has one, its VM configuration's fields DIRECTLY in the row (a
+#                        tpm ? ; uefi ? ;                             `boards` entry's shape; present when `uuid` is set): every disk of the OS boots with it
 #                        disks.<purpose> = { hosts ? ; kind ? ;       (below) without purpose/os; `hosts` defaults to the OS row's. The rule derives
 #                          base ? ; volsize ? ; domains ? ;           the disk rows from them: for each purpose in order, for each OS row in order.
 #                          runtime ? ; owner ? ; board ? ; }; } ]     With OS rows, `disks` must be empty (no disk outside the rule).
@@ -66,6 +68,20 @@ let
   # a typed row's unset fields are null: drop them so the defaults below them apply
   setOnly = a: removeAttrs a (filter (n: a.${n} == null) (attrNames a));
 
+  # the VM configuration an OS row carries directly (present when its `uuid` is set), in the shape of a `boards` entry
+  identityOf =
+    o:
+    {
+      inherit (o) uuid;
+      smbios = if (o.smbios or null) == null then { } else o.smbios;
+      cards = if (o.cards or null) == null then [ ] else o.cards;
+      diskSerial = o.diskSerial or null;
+      tpm = if (o.tpm or null) == null then { model = "tpm-tis"; version = "2.0"; } else o.tpm;
+      uefi = o.uefi;
+    };
+  hasIdentity = o: (o.uuid or null) != null;
+  osBoards = facts: listToAttrs (map (o: { name = o.os; value = identityOf o; }) (filter hasIdentity (facts.os or [ ])));
+
   # THE OS RULE: the disk rows of the OS rows, for each purpose in order, for each OS row in order
   osDisks =
     facts:
@@ -80,6 +96,7 @@ let
                 inherit (p) purpose;
                 inherit (o) os hosts;
               }
+              // (if hasIdentity o then { board = o.os; } else { })
               // setOnly (removeAttrs p [ "purpose" "required" ])
               // setOnly o.disks.${p.purpose}
             )
@@ -140,7 +157,7 @@ let
       pool = h.pool;
       root = h.root or "vm";
       label = h.label or host;
-      boards = facts.boards or { };
+      boards = (facts.boards or { }) // osBoards facts;
       update = {
         keep = null;
       }
