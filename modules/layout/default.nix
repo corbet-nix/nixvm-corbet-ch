@@ -7,9 +7,12 @@
 #     (`backupSources`: source -> mirror per backed-up purpose; `backupCatalog`: the mirrors' declarations) and the rows themselves. Consumers (the
 #     hypervisor domains, a clone tool, a dataset plane, a backup plan) read it instead of writing a path again;
 #   - the device-node ownership of every zvol row that names an `owner` (one exact udev line each);
-#   - the golden tool `nixvm-golden` (packages/nixvm-golden: a golden's versions are its snapshots `@v<N>`; `base`, `accept` = a clone promoted into
-#     the golden's place without a copy, `prune` = keep the newest N and every version in use) in the system profile, and as `nixvm.layout.package`
-#     for a consumer's own units.
+#   - the golden tool `nixvm-golden` (packages/nixvm-golden: a golden's versions are its snapshots `@v<N>` and `@YYYY-MM-DD`; the daily in-place
+#     update's root steps open / close / finish / rollback, `closed` for the backup plan's pre-snapshot command, `base`, `prune`) in the system
+#     profile, and as `nixvm.layout.package` for a consumer's own units;
+#   - a VM's CONFIGURATION beyond its disk (`facts.boards`, a row's `board`): board identity, TPM model, UEFI build and declared variables; with
+#     `firmwareDir` set, `resolved.uefiVars <board>` is the declared variable store (a store path, built by nixvm-uefi-tpm), and the tool
+#     `nixvm-uefi-tpm` (install at a cold start from the declared store and the VM's carried secret, drift, capture) is in the system profile.
 # It creates NO dataset and touches no pool: the tree is made by hand or by a dataset plane fed with `resolved.catalog`; a clone tool makes the
 # runtime rows. The backup plan itself (which software replicates) is the consumer's; this module only names the pairs.
 {
@@ -22,6 +25,97 @@ let
   inherit (lib) mkOption mkEnableOption types;
   cfg = config.nixvm.layout;
   layoutLib = import ../../lib/layout.nix { };
+
+  hexType = types.strMatching "([0-9a-f]{2})*";
+  bootEntryType = types.submodule {
+    options = {
+      number = mkOption {
+        type = types.ints.between 0 65535;
+        description = "The entry's number: the variable Boot<NNNN> (hex).";
+      };
+      title = mkOption {
+        type = types.str;
+        description = "The entry's description.";
+      };
+      partition = {
+        number = mkOption { type = types.ints.positive; description = "GPT partition number."; };
+        start = mkOption { type = types.ints.unsigned; description = "First sector (the disk's logical sectors)."; };
+        size = mkOption { type = types.ints.positive; description = "Sectors."; };
+        guid = mkOption {
+          type = types.strMatching "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+          description = "The GPT partition's unique GUID.";
+        };
+      };
+      path = mkOption {
+        type = types.str;
+        description = "The loader's path on that partition (backslashes).";
+      };
+      optionalData = mkOption {
+        type = hexType;
+        default = "";
+        description = "The entry's optional data, hex (what the guest's boot manager wrote there).";
+      };
+      active = mkOption {
+        type = types.bool;
+        default = true;
+        description = "LOAD_OPTION_ACTIVE.";
+      };
+    };
+  };
+  boardType = types.submodule {
+    options = {
+      uuid = mkOption {
+        type = types.str;
+        description = "The domain's UUID (the SMBIOS system UUID the guest sees).";
+      };
+      smbios = mkOption {
+        type = types.attrsOf (types.attrsOf types.str);
+        default = { };
+        description = "SMBIOS tables the guest sees (bios, system), field -> value.";
+      };
+      cards = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "The network cards' MAC addresses, in slot order.";
+      };
+      diskSerial = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "The boot disk's serial number.";
+      };
+      tpm = {
+        model = mkOption { type = types.str; default = "tpm-tis"; description = "The TPM device model."; };
+        version = mkOption { type = types.str; default = "2.0"; description = "The TPM version."; };
+      };
+      uefi = {
+        code = mkOption {
+          type = types.str;
+          description = "The firmware code file in `firmwareDir` (the build the domain boots).";
+        };
+        varsTemplate = mkOption {
+          type = types.str;
+          description = "That build's empty variable store in `firmwareDir`: the declared store starts from it.";
+        };
+        secureBoot = mkOption { type = types.bool; default = false; description = "Secure Boot."; };
+        enrolledKeys = mkOption { type = types.bool; default = false; description = "Secure Boot keys enrolled in the declared store."; };
+        boot = mkOption {
+          type = types.listOf bootEntryType;
+          default = [ ];
+          description = "The declared boot entries (the firmware adds its own after them).";
+        };
+        bootOrder = mkOption {
+          type = types.listOf (types.ints.between 0 65535);
+          default = [ ];
+          description = "The declared boot order (entry numbers).";
+        };
+        carriedVendors = mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          description = "The vendor GUIDs whose variables the guest writes and depends on: kept as the VM's secret (nixvm-uefi-tpm capture), set at each cold start, watched for drift.";
+        };
+      };
+    };
+  };
 
   ownerType = types.submodule {
     options = {
@@ -63,9 +157,9 @@ let
         description = "A zvol, or a filesystem (installer media).";
       };
       base = mkOption {
-        type = types.nullOr (types.strMatching "v[0-9]+");
+        type = types.nullOr (types.strMatching "v[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}");
         default = null;
-        description = "The version of golden/<os> a clone is made from.";
+        description = "The version of golden/<os> a clone is made from (v<N> or a daily version YYYY-MM-DD).";
       };
       volsize = mkOption {
         type = types.nullOr types.ints.positive;
@@ -86,6 +180,11 @@ let
         type = types.nullOr ownerType;
         default = null;
         description = "Device-node ownership of the zvol (a udev line), or none.";
+      };
+      board = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "The VM configuration (facts.boards) the disk's domains boot with.";
       };
     };
   };
@@ -118,6 +217,23 @@ let
         default = [ ];
         description = "One row per disk.";
       };
+      boards = mkOption {
+        type = types.attrsOf boardType;
+        default = { };
+        description = "VM configurations beyond the disk: board identity, TPM, UEFI build and declared variables (their secret half is the consumer's).";
+      };
+      update = {
+        rollbackPoint = mkOption {
+          type = types.nullOr (types.strMatching "[A-Za-z0-9_.:-]+");
+          default = null;
+          description = "The name of the snapshot a daily update run holds as its rollback point (nixvm-golden open/close/rollback/closed).";
+        };
+        keep = mkOption {
+          type = types.nullOr types.ints.positive;
+          default = null;
+          description = "How many dated versions the retention keeps (nixvm-golden prune); null: nothing is pruned.";
+        };
+      };
       backup = {
         hosts = mkOption {
           type = types.listOf types.str;
@@ -149,7 +265,24 @@ let
     ) cfg.facts.hosts;
   };
   view = layoutLib.forHost facts cfg.host;
-  resolved = layoutLib.resolve view;
+  # the declared UEFI variable store of a board (a store path, no secret in it): its build's empty store with the declared entries
+  uefiVars =
+    name:
+    let
+      b = facts.boards.${name} or (throw "nixvm.layout: no board '${name}'");
+    in
+    if cfg.firmwareDir == null then
+      throw "nixvm.layout: uefiVars needs nixvm.layout.firmwareDir"
+    else
+      cfg.uefiPackage.vars {
+        inherit name;
+        template = "${cfg.firmwareDir}/${b.uefi.varsTemplate}";
+        inherit (b) uefi;
+      };
+  resolved = layoutLib.resolve view // {
+    inherit uefiVars;
+  };
+  boardRows = lib.filter (r: r.board != null) view.disks;
   keys = map (r: "${r.purpose}/${r.os}") view.disks;
   dupes = lib.unique (lib.filter (k: lib.count (x: x == k) keys > 1) keys);
 in
@@ -173,7 +306,19 @@ in
       type = types.package;
       default = pkgs.callPackage ../../packages/nixvm-golden { };
       defaultText = lib.literalExpression "nixvm's nixvm-golden";
-      description = "The golden tool (base / accept / prune).";
+      description = "The golden tool (open / close / finish / rollback / closed, base, prune).";
+    };
+    uefiPackage = mkOption {
+      type = types.package;
+      default = pkgs.callPackage ../../packages/nixvm-uefi-tpm { };
+      defaultText = lib.literalExpression "nixvm's nixvm-uefi-tpm";
+      description = "The UEFI/TPM state tool (its `vars` builds the declared stores).";
+    };
+    firmwareDir = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = lib.literalExpression ''"''${config.virtualisation.libvirtd.qemu.package}/share/qemu"'';
+      description = "The directory of the firmware builds the domains boot (code and empty variable stores, as `facts.boards.<b>.uefi` names them).";
     };
   };
 
@@ -197,6 +342,18 @@ in
         message = "nixvm.layout: a row with a base version needs the golden/<os> row on the same host";
       }
       {
+        assertion = lib.all (r: facts.boards ? ${r.board}) boardRows;
+        message = "nixvm.layout: a row names a board that facts.boards does not have";
+      }
+      {
+        assertion = lib.all (b: !b.uefi.secureBoot && !b.uefi.enrolledKeys) (lib.attrValues facts.boards);
+        message = "nixvm.layout: Secure Boot and enrolled keys are not built into a declared store yet (nixvm-uefi-tpm vars)";
+      }
+      {
+        assertion = facts.update.rollbackPoint == null || builtins.match "v[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}" facts.update.rollbackPoint == null;
+        message = "nixvm.layout: update.rollbackPoint must not have the form of a version";
+      }
+      {
         assertion = !(lib.elem cfg.host facts.backup.hosts) || facts.backup.root != null;
         message = "nixvm.layout: backup.hosts lists ${cfg.host} but backup.root is not set";
       }
@@ -205,6 +362,6 @@ in
       # the VM disks' device nodes (nixvm.layout: the rows that name an owner)
       ${resolved.udevRules}
     '';
-    environment.systemPackages = [ cfg.package ];
+    environment.systemPackages = [ cfg.package ] ++ lib.optional (facts.boards != { }) cfg.uefiPackage;
   };
 }

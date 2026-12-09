@@ -14,12 +14,21 @@
 #                        volsize ? null;                            bytes; a clone without one has its golden's
 #                        domains ? [ ];                             the hypervisor domains that open the disk (data for the consumer)
 #                        runtime ? false;                           made and destroyed by a tool at run time: not a declared dataset, never backed up
-#                        owner ? null; } ]                          { user; group; mode; } of the zvol's device node (a udev line), or null
+#                        owner ? null;                              { user; group; mode; } of the zvol's device node (a udev line), or null
+#                        board ? null; } ]                          the name of the VM configuration in `boards` the disk's domains boot with
+#   boards.<name>  = { uuid; smbios; cards; diskSerial; tpm; uefi; }  a VM's CONFIGURATION beyond its disk (modules/layout: boardType): the board
+#                                                                     identity, the TPM model, the UEFI build and the declared variables. Its
+#                                                                     secret half (the TPM state, the guest's own variables) is NOT here: a VM
+#                                                                     secret of the consumer, installed at each cold start (nixvm-uefi-tpm)
+#   update         = { rollbackPoint ? null; keep ? null; }        the daily update of the goldens (nixvm-golden): the name of the rollback
+#                                                                     snapshot a run holds, and how many dated versions the retention keeps
+#                                                                     (null: nothing is pruned)
 #   backup         = { hosts = [ ]; purposes = [ ]; root = null;    which hosts' purposes are replicated, and the mirror root: <root>/<purpose>/<os>;
 #                      properties = { }; }                          the hull's creation-time properties (the source's encoding: a received filesystem keeps it)
 #
-# VERSIONS: a golden's versions are its snapshots `@v<N>`; `version` resolves a row's `base`. The tool that adds a version (packages/nixvm-golden) is
-# the other half of that rule.
+# VERSIONS: a golden's versions are its snapshots `@v<N>` (hand-cut) and `@YYYY-MM-DD` (the daily update: snapshot, boot the golden itself, update,
+# shut down, test a clone, keep the day's version or roll back); `version` resolves a row's `base`. The tool (packages/nixvm-golden) is the other
+# half of that rule.
 { }:
 let
   inherit (builtins)
@@ -33,7 +42,7 @@ let
     concatStringsSep
     toString
     ;
-  versionRe = "v[0-9]+";
+  versionRe = "v[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}";
   rowDefaults = {
     kind = "volume";
     base = null;
@@ -41,6 +50,7 @@ let
     domains = [ ];
     runtime = false;
     owner = null;
+    board = null;
   };
 
   # the per-host view of the fleet's facts
@@ -58,6 +68,12 @@ let
       pool = h.pool;
       root = h.root or "vm";
       label = h.label or host;
+      boards = facts.boards or { };
+      update = {
+        rollbackPoint = null;
+        keep = null;
+      }
+      // (facts.update or { });
       disks = map (r: removeAttrs (rowDefaults // r) [ "hosts" ]) (
         filter (r: elem host (r.hosts or [ ])) (facts.disks or [ ])
       );
@@ -124,7 +140,7 @@ let
         "replication target of ${what}: created by zfs receive (the backup plan's first send), not by the convergence service";
     in
     rec {
-      inherit (v) host pool label;
+      inherit (v) host pool label boards update;
       disks = v.disks;
       root = "/${treeRoot}";
       row = find;
@@ -139,7 +155,7 @@ let
         if r.base == null then
           throw "nixvm layout: ${purpose}/${os} on ${v.host} has no base version"
         else if match versionRe r.base == null then
-          throw "nixvm layout: ${purpose}/${os} base '${r.base}' is not v<N>"
+          throw "nixvm layout: ${purpose}/${os} base '${r.base}' is not a version (v<N> or YYYY-MM-DD)"
         else
           "${golden os}@${r.base}";
       hostName =
@@ -155,9 +171,19 @@ let
         in
         "${r.purpose}-${r.os}-vm-${v.label}";
       isVersion = s: match versionRe s != null;
+      # the VM configuration a row's domains boot with (facts.boards), or null
+      board =
+        purpose: os:
+        let
+          r = find purpose os;
+        in
+        if r.board == null then
+          null
+        else
+          v.boards.${r.board} or (throw "nixvm layout: ${purpose}/${os} names the board '${r.board}', which facts.boards does not have");
 
       # ZFS dataset declarations (the nixfs catalog shape): the tree root (posix ACLs, case-sensitive names), one filesystem per purpose, every row that
-      # is not made at run time. Volumes are sparse 16K; a golden is readonly (a version enters it only by the golden tool).
+      # is not made at run time. Volumes are sparse 16K; a golden is readonly (only the daily update opens it, through the golden tool).
       catalog = {
         ${treeRoot} = {
           properties = {

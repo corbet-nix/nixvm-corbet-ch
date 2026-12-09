@@ -76,8 +76,10 @@
 
       packages = forAllSystems (system: {
         cwld = nixpkgs.legacyPackages.${system}.callPackage ./packages/cwld.nix { src = cwld-src; };
-        # a golden VM image's versions: base / accept (a clone promoted into the golden's place, nothing copied) / prune
+        # a golden VM image's versions: the daily in-place update (open / close / finish / rollback; closed = the backup plan's guard), base, prune
         nixvm-golden = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-golden { };
+        # a VM's UEFI variable store and TPM state as configuration: render / install / drift / capture, and `.vars` (the declared store's build)
+        nixvm-uefi-tpm = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-uefi-tpm { };
       });
 
       nixosModules.default = {
@@ -149,8 +151,8 @@
           }) systems
         )
         // {
-          # The golden tool RUN against a simulated pool (OpenZFS promote semantics in a stub `zfs`): the weekly accept, five refusals that change
-          # nothing, the retention. A real run, not an eval: python3 and the tool itself, nothing else.
+          # The golden tool RUN against a simulated pool (a stub `zfs` with OpenZFS's rollback rule): the daily update's passing and failing day,
+          # a dead run's rollback, the refusals that change nothing, the backup guard, the retention. A real run, not an eval.
           golden-tool =
             nixpkgs.legacyPackages.${buildSystem}.runCommand "nixvm-golden-tool-tests"
               { nativeBuildInputs = [ nixpkgs.legacyPackages.${buildSystem}.python3 ]; }
@@ -160,6 +162,16 @@
                 }/bin/nixvm-golden
                 touch $out
               '';
+          # The UEFI/TPM tool RUN against nixpkgs' real edk2 variable store: render, the declared store, install, drift, refusal, capture.
+          uefi-tpm-tool =
+            let
+              pkgs = nixpkgs.legacyPackages.${buildSystem};
+            in
+            pkgs.runCommand "nixvm-uefi-tpm-tool-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+              python3 ${./checks/uefi/uefi-test.py} ${self.packages.${buildSystem}.nixvm-uefi-tpm}/bin/nixvm-uefi-tpm \
+                ${pkgs.python3Packages.virt-firmware}/bin/virt-fw-vars ${pkgs.OVMF.variables}
+              touch $out
+            '';
         }
       );
 

@@ -50,7 +50,8 @@ evaluation time:
 | `systemManagerModules.vm-host` | the system-manager delivery of the hypervisor stance (`modules/vm-host/arch.nix`) |
 | `systemManagerModules.default` | the same module as `vm-host` |
 | `packages.<system>.cwld` | the `cwld` runtime, built from the locked `cwld-src` input |
-| `packages.<system>.nixvm-golden` | the golden-image version tool (`base`, `accept`, `prune`) |
+| `packages.<system>.nixvm-golden` | the golden-image version tool (the daily in-place update: `open`, `close`, `finish`, `rollback`, `closed`; `base`, `prune`) |
+| `packages.<system>.nixvm-uefi-tpm` | a VM's UEFI store and TPM state as configuration (`render`, `install`, `drift`, `capture`; `.vars` builds a declared store) |
 | `lib.mkDomainXML` | the pure domain-XML renderer used by `guests` |
 | `lib.toolchain` | the package and architecture catalogue (`lib/toolchain.nix`) |
 | `lib.resolve` | the pure channel resolution (`lib/resolve.nix`) |
@@ -127,6 +128,10 @@ evaluation time:
 | `nixvm.layout.facts.disks.*.owner.user` | `str` | required | Owner of the zvol's device node. |
 | `nixvm.layout.facts.disks.*.owner.group` | `str` | required | Group of the zvol's device node. |
 | `nixvm.layout.facts.disks.*.owner.mode` | `strMatching 0[0-7]{3}` | `"0660"` | Mode of the zvol's device node. |
+| `nixvm.layout.facts.disks.*.board` | `nullOr str` | `null` | The VM configuration (`facts.boards`) the disk's domains boot with. |
+| `nixvm.layout.facts.boards` | `attrsOf submodule` | `{ }` | VM configurations: `uuid`, `smbios`, `cards`, `diskSerial`, `tpm.{model,version}`, `uefi.{code,varsTemplate,secureBoot,enrolledKeys,boot,bootOrder,carriedVendors}`. |
+| `nixvm.layout.facts.update.rollbackPoint` | `nullOr str` | `null` | The snapshot name a daily update run holds as its rollback point. |
+| `nixvm.layout.facts.update.keep` | `nullOr positive int` | `null` | Dated versions the retention keeps; `null`: nothing is pruned. |
 | `nixvm.layout.facts.backup` | `submodule` | see child options | The fleet's backup pairing. |
 | `nixvm.layout.facts.backup.hosts` | `listOf str` | `[ ]` | Hosts whose purposes below are replicated. |
 | `nixvm.layout.facts.backup.purposes` | `listOf str` | `[ ]` | Purposes that are replicated. |
@@ -134,6 +139,8 @@ evaluation time:
 | `nixvm.layout.facts.backup.properties` | `attrsOf str` | `{ }` | Creation-time properties of the mirror hull, inherited by the mirrors. |
 | `nixvm.layout.resolved` | `raw` | read-only | The derived per-host view: paths, names, catalog, backup pairs, udev rules. |
 | `nixvm.layout.package` | `package` | the flake's `nixvm-golden` | The golden tool installed in the system profile and exposed for consumer units. |
+| `nixvm.layout.uefiPackage` | `package` | the flake's `nixvm-uefi-tpm` | The UEFI/TPM tool (installed when a board is declared); its `vars` builds the declared stores. |
+| `nixvm.layout.firmwareDir` | `nullOr str` | `null` | The directory of the firmware builds (`resolved.uefiVars` needs it). |
 
 ### `nixvm.cwld` — the `cwld` workload runtime deployment (`modules/cwld`)
 
@@ -338,6 +345,7 @@ each build system it contains:
 | `eval-tests` | the evaluation suite for that same target platform |
 | `eval-tests-<other-system>` | the same suite evaluated for the other target platform, so one runner proves both |
 | `golden-tool` | a real run of `nixvm-golden` against a simulated ZFS pool |
+| `uefi-tpm-tool` | a real run of `nixvm-uefi-tpm` against nixpkgs' edk2 variable store |
 
 The `eval-tests` marker derivation fails if any check in the suite fails. The suite
 groups are:
@@ -384,9 +392,11 @@ groups are:
 
 `golden-tool` runs `checks/golden/golden-test.py` against the built
 `packages.<system>.nixvm-golden` binary with a stub `zfs` that models datasets,
-snapshots, origins, clones, holds, local properties, and OpenZFS promote semantics. It
-covers `base`, the weekly `accept` path, five refusals that change nothing, and
-`prune` retention.
+snapshots, clones, holds, `readonly` and OpenZFS's rollback rule. It covers the daily
+update's passing and failing day, the rollback of a run that died, the refusals that
+change nothing, `closed` (the backup guard), `base` and `prune` retention.
+`uefi-tpm-tool` runs `checks/uefi/uefi-test.py`: a declared store built from nixpkgs'
+OVMF, install from a carried secret, drift after a guest change, the refusal, `capture`.
 
 Run the checks with `nix flake check` (the current system) or
 `nix flake check --all-systems` (both declared systems). The repository's CI selects

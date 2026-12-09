@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# The golden tool (packages/nixvm-golden) against a SIMULATED pool: `zfs` on PATH is a stub with a model of datasets, snapshots, origins, clones, holds,
-# local properties and the promote semantics of OpenZFS (the promoted clone takes the origin's snapshots up to and including its origin snapshot; the
-# old parent becomes a clone of that snapshot; clones of moved snapshots keep standing on them). Run by the flake check `golden-tool`:
+# The golden tool (packages/nixvm-golden) against a SIMULATED pool: `zfs` on PATH is a stub with a model of datasets, snapshots (createtxg, holds),
+# clones, the readonly property, a block "content" counter that writes change and `zfs rollback` restores, and OpenZFS's rollback rule (only to the
+# newest snapshot without -r). Run by the flake check `golden-tool`:
 #   python3 golden-test.py <path of the nixvm-golden binary>
 import json
 import os
@@ -39,200 +39,173 @@ def snap(n):
     return None
 def clones(n):
     return [d for d, v in ds.items() if v.get("origin") == n]
-def out(lines):
-    if lines:
-        print("\n".join(lines))
 def die(msg):
     print(msg, file=sys.stderr); sys.exit(1)
 log.append(" ".join(a)); save()
 v = a[0]
 if v == "list":
     tgt = a[-1]
-    if "-d" in a:
+    if "-t" in a:
         d = ds.get(tgt)
         if d is None: die("no dataset")
         cols = a[a.index("-o") + 1].split(",")
-        rows = []
-        for x in sorted(d["snaps"], key=lambda x: x["txg"]):
-            rows.append("\t".join({"name": f"{tgt}@{x['n']}", "createtxg": str(x["txg"])}[c] for c in cols))
-        out(rows); sys.exit(0)
+        rows = ["\t".join({"name": f"{tgt}@{x['n']}", "createtxg": str(x["txg"])}[c] for c in cols) for x in sorted(d["snaps"], key=lambda x: x["txg"])]
+        if rows: print("\n".join(rows))
+        sys.exit(0)
     ok = snap(tgt) is not None if "@" in tgt else tgt in ds
-    if ok:
-        print(tgt)
+    if ok: print(tgt)
     sys.exit(0 if ok else 1)
 if v == "get":
-    tgt = a[-1]; prop = a[-2]
-    if prop == "all":
-        out([f"{k}\t{val}" for k, val in ds[tgt]["props"].items()]); sys.exit(0)
+    tgt, prop = a[-1], a[-2]
     if "@" in tgt:
         x = snap(tgt)
         if x is None: die("no snapshot")
-        if prop == "createtxg": print(x["txg"])
-        elif prop == "clones": print(",".join(clones(tgt)) or "")
-        elif prop == "guid": print(x["guid"])
-        sys.exit(0)
+        print({"createtxg": str(x["txg"]), "clones": ",".join(clones(tgt))}[prop]); sys.exit(0)
     d = ds.get(tgt)
     if d is None: die("no dataset")
-    if prop == "origin": print(d.get("origin") or "-")
-    elif prop == "written": print(d["written"])
-    elif prop.startswith("written@"):
-        s = prop.split("@", 1)[1]
-        if snap(f"{tgt}@{s}") is None: die("no snapshot")
-        print(d["written"])  # the snapshots after it are the plan's 0-byte dailies in this model
-    else: print(d["props"].get(prop, "-"))
-    sys.exit(0)
-if v == "destroy":
-    r = "-r" in a; tgt = a[-1]
-    if "@" in tgt:
-        x = snap(tgt)
-        if x is None: die("no snapshot")
-        if clones(tgt): die("snapshot has dependent clones")
-        if x.get("holds"): die("snapshot is held")
-        ds[split(tgt)[0]]["snaps"].remove(x); save(); sys.exit(0)
-    d = ds[tgt]
-    if d["snaps"] and not r: die("has children")
-    for x in d["snaps"]:
-        if clones(f"{tgt}@{x['n']}"): die("has dependent clones")
-    del ds[tgt]; save(); sys.exit(0)
-if v == "rename":
-    src, dst = a[-2], a[-1]
-    if "@" in src:
-        x = snap(src); x["n"] = split(dst)[1]
-        for d in ds.values():
-            if d.get("origin") == src: d["origin"] = dst
-        save(); sys.exit(0)
-    if dst in ds: die("dataset exists")
-    ds[dst] = ds.pop(src)
-    for d in ds.values():
-        o = d.get("origin")
-        if o and split(o)[0] == src: d["origin"] = f"{dst}@{split(o)[1]}"
-    save(); sys.exit(0)
-if v == "promote":
-    c = a[-1]; o = ds[c].get("origin")
-    if not o: die("not a clone")
-    od, os_ = split(o); otxg = snap(o)["txg"]
-    moving = [x for x in ds[od]["snaps"] if x["txg"] <= otxg]
-    names = {x["n"] for x in ds[c]["snaps"]}
-    if any(x["n"] in names for x in moving): die("conflicting snapshot name")
-    ds[od]["snaps"] = [x for x in ds[od]["snaps"] if x["txg"] > otxg]
-    ds[c]["snaps"] = moving + ds[c]["snaps"]
-    for d in ds.values():
-        oo = d.get("origin")
-        if oo and split(oo)[0] == od and split(oo)[1] in {x["n"] for x in moving}: d["origin"] = f"{c}@{split(oo)[1]}"
-    ds[c]["origin"] = ds[od].get("origin") if ds[od].get("origin") != f"{c}@{os_}" else None
-    ds[od]["origin"] = f"{c}@{os_}"
-    ds[od]["written"] = 0
-    save(); sys.exit(0)
+    print({"readonly": d["ro"], "origin": d.get("origin") or "-"}[prop]); sys.exit(0)
 if v == "set":
-    k, _, val = a[1].partition("="); ds[a[2]]["props"][k] = val; save(); sys.exit(0)
+    k, val = a[1].split("="); d = ds[a[2]]
+    if k == "readonly": d["ro"] = val
+    save(); sys.exit(0)
+if v == "snapshot":
+    d, s = split(a[-1])
+    if snap(a[-1]): die("dataset already exists")
+    m["txg"] += 1; ds[d]["snaps"].append({"n": s, "txg": m["txg"], "content": ds[d]["content"]}); save(); sys.exit(0)
+if v == "destroy":
+    tgt = a[-1]; x = snap(tgt)
+    if x is None: die("no snapshot")
+    if clones(tgt): die("snapshot has dependent clones")
+    if x.get("holds"): die("snapshot is held")
+    ds[split(tgt)[0]]["snaps"].remove(x); save(); sys.exit(0)
+if v == "rollback":
+    if "-r" in a or "-R" in a: die("the tool must never roll back with -r/-R")
+    tgt = a[-1]; d, _ = split(tgt); x = snap(tgt)
+    if max(y["txg"] for y in ds[d]["snaps"]) != x["txg"]: die("more recent snapshots exist; use -r")
+    ds[d]["content"] = x["content"]; save(); sys.exit(0)
 die("stub: unknown " + " ".join(a))
 '''
 
 
-def snapshot(n, txg, holds=False):
-    return {"n": n, "txg": txg, "guid": f"g-{n}-{txg}", "holds": holds}
+def pool(**extra):
+    g = "p/vm/golden/win"
+    m = {"txg": 10, "log": [], "ds": {
+        g: {"ro": "on", "content": "v5", "snaps": [
+            {"n": "v2", "txg": 2, "content": "v2", "holds": ["image-keep"]},
+            {"n": "v5", "txg": 5, "content": "v5"},
+            {"n": "2026-12-08-170017", "txg": 8, "content": "v5"},
+        ]},
+        "p/vm/dev-0/win": {"ro": "off", "content": "v5", "snaps": [], "origin": f"{g}@v5"},
+        "p/vm/golden/mac": {"ro": "on", "content": "m", "snaps": []},
+    }}
+    m.update(extra)
+    return g, m
 
 
-G = "p/vm/golden/mac"
-U = "p/vm/dev-9/mac"
+def run(state, *args):
+    with open(st_path, "w") as f:
+        json.dump(state, f)
+    p = subprocess.run([TOOL, *args], capture_output=True, text=True, env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "ZSTATE": st_path})
+    with open(st_path) as f:
+        return p, json.load(f)
 
 
-def world(after_base=(), golden_written=0):
-    # the golden: v4 (held), v5, v6 and a backup plan's daily; the updater was made from the newest snapshot (the daily) and holds its @clean and the
-    # candidate; gpu/mac stands on v5, headless/mac on v6, the clone under verification (dev-0) on the candidate
-    g = [snapshot("v4", 10, holds=True), snapshot("v5", 20), snapshot("v6", 30), snapshot("2026-12-08-030200", 40)]
-    for k, n in enumerate(after_base):
-        g.append(snapshot(n, 50 + k))
-    return {"ds": {
-        G: {"origin": None, "props": {"volsize": "3.45T", "readonly": "on", "org.example:keep": "x"}, "written": golden_written, "snaps": g},
-        U: {"origin": f"{G}@2026-12-08-030200", "props": {"volsize": "3.45T"}, "written": 0,
-            "snaps": [snapshot("clean", 45), snapshot("cand-20261209-0430", 48)]},
-        "p/vm/gpu/mac": {"origin": f"{G}@v5", "props": {}, "written": 5, "snaps": [snapshot("clean", 25)]},
-        "p/vm/headless/mac": {"origin": f"{G}@v6", "props": {}, "written": 7, "snaps": []},
-        "p/vm/dev-0/mac": {"origin": f"{U}@cand-20261209-0430", "props": {}, "written": 1, "snaps": [snapshot("clean", 49)]},
-    }, "log": []}
+def snaps(m, g):
+    return [x["n"] for x in sorted(m["ds"][g]["snaps"], key=lambda x: x["txg"])]
 
 
-def run(m, *args, sidecar_dirs=("cand-20261209-0430",)):
-    with tempfile.TemporaryDirectory() as t:
-        bin_ = os.path.join(t, "bin")
-        os.makedirs(bin_)
-        open(os.path.join(bin_, "zfs"), "w").write(STUB.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))  # no /usr/bin/env in a build sandbox
-        os.chmod(os.path.join(bin_, "zfs"), 0o755)
-        side = os.path.join(t, "side")
-        os.makedirs(side)
-        for d in sidecar_dirs:
-            os.makedirs(os.path.join(side, d))
-        zstate = os.path.join(t, "z.json")
-        json.dump(m, open(zstate, "w"))
-        env = dict(os.environ, PATH=bin_ + ":" + os.environ["PATH"], ZSTATE=zstate)
-        args = [a.replace("@SIDE@", side) for a in args]
-        p = subprocess.run([TOOL, *args], capture_output=True, text=True, env=env)
-        return p, json.load(open(zstate)), sorted(os.listdir(side))
+def write(m, g, content):
+    m["ds"][g]["content"] = content
 
 
-def names(m, d):
-    return [x["n"] for x in sorted(m["ds"][d]["snaps"], key=lambda x: x["txg"])]
+tmp = tempfile.mkdtemp()
+bindir = os.path.join(tmp, "bin")
+os.makedirs(bindir)
+with open(os.path.join(bindir, "zfs"), "w") as f:
+    f.write(STUB.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
+os.chmod(os.path.join(bindir, "zfs"), 0o755)
+st_path = os.path.join(tmp, "state.json")
+PRE = "PRE_NAME_FOR_TESTS"
 
+# 1. the passing day: open -> (the update writes) -> close -> (the test clone) -> finish
+g, m = pool()
+p, m = run(m, "open", "--golden", g, "--pre", PRE)
+check(p.returncode == 0, f"open: {p.stderr}")
+check(snaps(m, g)[-1] == PRE and m["ds"][g]["ro"] == "off", "open: the rollback point is the newest snapshot and the golden is writable")
+write(m, g, "updated")
+p, m = run(m, "close", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
+check(p.returncode == 0, f"close: {p.stderr}")
+check(m["ds"][g]["ro"] == "on" and snaps(m, g)[-1] == "2026-12-10", "close: readonly, the version is the newest snapshot")
+p, m = run(m, "finish", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
+check(p.returncode == 0, f"finish: {p.stderr}")
+check(PRE not in snaps(m, g) and "2026-12-10" in snaps(m, g) and m["ds"][g]["content"] == "updated", "finish: the version stays, the rollback point goes")
+p, _ = run(m, "base", g)
+check(p.stdout.strip() == f"{g}@2026-12-10", f"base: the newest version ({p.stdout.strip()})")
 
-def guids(m):
-    return {f"{d}@{x['n']}": x["guid"] for d, v in m["ds"].items() for x in v["snaps"]}
+# 2. the failing day: open -> write -> close -> rollback (the test clone is gone) -> the golden is what it was, nothing of the run is left
+g, m = pool()
+_, m = run(m, "open", "--golden", g, "--pre", PRE)
+write(m, g, "broken")
+_, m = run(m, "close", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
+p, m = run(m, "rollback", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
+check(p.returncode == 0, f"rollback: {p.stderr}")
+check(m["ds"][g]["content"] == "v5" and m["ds"][g]["ro"] == "on", "rollback: the content before the run, readonly")
+check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017"], f"rollback: neither the version nor the rollback point is left ({snaps(m, g)})")
+check(not any("-r" in l.split() for l in m["log"] if l.startswith("rollback")), "rollback: never -r")
 
+# 3. rollback of a run that died between open and close (no version yet)
+g, m = pool()
+_, m = run(m, "open", "--golden", g, "--pre", PRE)
+write(m, g, "half")
+p, m = run(m, "rollback", "--golden", g, "--pre", PRE)
+check(p.returncode == 0 and m["ds"][g]["content"] == "v5" and PRE not in snaps(m, g) and m["ds"][g]["ro"] == "on", f"rollback after a dead run: {p.stderr}")
 
-ACCEPT = ["accept", "--golden", G, "--clone", U, "--candidate", "cand-20261209-0430", "--sidecars", "@SIDE@"]
+# 4. REFUSALS that change nothing
+def refused(state, args, what, needle):
+    before = json.dumps(state["ds"], sort_keys=True)
+    p, after = run(state, *args)
+    check(p.returncode == 1 and "REFUSED" in p.stderr and needle in p.stderr, f"{what}: refused with '{needle}' ({p.stderr.strip()})")
+    check(json.dumps(after["ds"], sort_keys=True) == before, f"{what}: nothing changed")
 
-# base: the newest snapshot, whatever its name
-p, m, _ = run(world(), "base", G)
-check(p.returncode == 0 and p.stdout.strip() == f"{G}@2026-12-08-030200", f"base is the newest snapshot: {p.stdout!r} {p.stderr!r}")
+g, m = pool()
+_, m = run(m, "open", "--golden", g, "--pre", PRE)
+refused(m, ["open", "--golden", g, "--pre", PRE], "open twice", "did not end")
+# a backup snapshot slipped in after the rollback point
+m["txg"] += 1; m["ds"][g]["snaps"].append({"n": "2026-12-10-030000", "txg": m["txg"], "content": "x"})
+refused(m, ["close", "--golden", g, "--pre", PRE, "--version", "2026-12-10"], "close with a later snapshot", "not")
+refused(m, ["rollback", "--golden", g, "--pre", PRE], "rollback over a foreign snapshot", "decide by hand")
 
-# accept, the weekly case: one more daily snapshot came after the base
-before = world(after_base=["2026-12-09-030200"])
-p, m, side = run(before, *ACCEPT, "--version", "v7")
-check(p.returncode == 0, f"accept succeeds: {p.stderr.strip()}")
-check(names(m, G) == ["v4", "v5", "v6", "2026-12-08-030200", "v7"], f"the golden's line ends base -> v7: {names(m, G)}")
-check(U not in m["ds"], "the clone's name is gone (it is the golden now)")
-check(m["ds"][G]["props"].get("readonly") == "on" and m["ds"][G]["props"].get("org.example:keep") == "x" and m["ds"][G].get("origin") is None,
-      f"the golden keeps its local properties and has no origin: {m['ds'][G]}")
-check(m["ds"]["p/vm/gpu/mac"]["origin"] == f"{G}@v5" and m["ds"]["p/vm/headless/mac"]["origin"] == f"{G}@v6", "the working disks still stand on v5 and v6")
-check(m["ds"]["p/vm/dev-0/mac"]["origin"] == f"{G}@v7", f"the clone under verification stands on v7: {m['ds']['p/vm/dev-0/mac']['origin']}")
-gb, ga = guids(before), guids(m)
-check(all(ga.get(f"{G}@{n}") == gb[f"{G}@{n}"] for n in ("v4", "v5", "v6", "2026-12-08-030200")), "the moved snapshots keep their guids")
-check(ga.get(f"{G}@v7") == gb[f"{U}@cand-20261209-0430"], "v7 IS the candidate (nothing copied)")
-check(not any(x["n"] in ("2026-12-09-030200", "clean") for x in m["ds"][G]["snaps"]), "the daily after the base and the clone's @clean did not join the golden")
-check(any(x["n"] == "v4" and x["holds"] for x in m["ds"][G]["snaps"]), "the hold on v4 stays")
-check(side == ["v7"], f"the sidecar files cand-<tag> became v7: {side}")
-check(not any(l.startswith(("send", "receive")) for l in m["log"]), "no send or receive")
+g, m = pool()
+_, m = run(m, "open", "--golden", g, "--pre", PRE)
+_, m = run(m, "close", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
+m["ds"]["p/vm/dev-0/win"]["origin"] = f"{g}@2026-12-10"  # the test clone still stands on the version
+refused(m, ["rollback", "--golden", g, "--pre", PRE, "--version", "2026-12-10"], "rollback under the test clone", "test clone")
+refused(m, ["close", "--golden", g, "--pre", PRE, "--version", "2026-12-10"], "close twice", "not")
 
-# refusals change nothing
-for what, w, ver, dirs in (
-    ("a version came after the base", world(after_base=["v8"]), "v9", ("cand-20261209-0430",)),
-    ("the golden was written since the base", world(golden_written=4096), "v7", ("cand-20261209-0430",)),
-    ("a stranger snapshot after the base", world(after_base=["manual"]), "v7", ("cand-20261209-0430",)),
-    ("the version is not above the existing ones", world(), "v6", ("cand-20261209-0430",)),
-    ("the sidecar files are missing", world(), "v7", ()),
-):
-    p, m, side = run(w, *ACCEPT, "--version", ver, sidecar_dirs=dirs)
-    check(p.returncode != 0 and "REFUSED" in p.stderr, f"{what}: refused ({p.returncode}, {p.stderr.strip()[:120]})")
-    check(m["ds"] == w["ds"], f"{what}: nothing changed")
+g, m = pool()
+m["ds"][g]["ro"] = "off"
+refused(m, ["open", "--golden", g, "--pre", PRE], "open a writable golden", "not readonly")
+refused(m, ["close", "--golden", g, "--pre", PRE, "--version", "2026-12-10"], "close without open", "was not opened")
+refused(m, ["close", "--golden", g, "--pre", PRE, "--version", "v6"], "a version that is not a date", "YYYY-MM-DD")
+refused(m, ["open", "--golden", g, "--pre", "2026-12-10"], "a rollback point named like a version", "form of a version")
 
-# prune: newest three, the ones in use, the held one; the updater goes when free; the sidecars of what went
-w = world()
-w["ds"][G]["snaps"] += [snapshot("v7", 60), snapshot("v8", 70), snapshot("v9", 80)]
-w["ds"]["p/vm/dev-0/mac"]["origin"] = f"{G}@v9"
-del w["ds"][U]
-p, m, side = run(w, "prune", "--golden", G, "--updater", U, "--sidecars", "@SIDE@", sidecar_dirs=("v4", "v5", "v6", "v7", "v8", "v9", "cand-x"))
-check(p.returncode == 0, f"prune succeeds: {p.stderr.strip()}")
-check(names(m, G) == ["v4", "v5", "v6", "2026-12-08-030200", "v7", "v8", "v9"], f"kept: v4 (held), v5, v6 (in use), the newest three, the daily: {names(m, G)}")
-w["ds"]["p/vm/gpu/mac"]["origin"] = f"{G}@v9"
-w["ds"]["p/vm/headless/mac"]["origin"] = f"{G}@v9"
-p, m, side = run(w, "prune", "--golden", G, "--updater", U, "--sidecars", "@SIDE@", sidecar_dirs=("v4", "v5", "v6", "v7", "v8", "v9", "cand-x"))
-check(names(m, G) == ["v4", "2026-12-08-030200", "v7", "v8", "v9"], f"v5 and v6 go once nothing uses them: {names(m, G)}")
-check(side == ["v4", "v7", "v8", "v9"], f"the sidecars of v5, v6 and the stale candidate went: {side}")
-w2 = world()
-w2["ds"]["p/vm/dev-0/mac"]["origin"] = f"{G}@v6"
-p, m, _ = run(w2, "prune", "--golden", G, "--updater", U)
-check(U not in m["ds"], "a free updater is destroyed")
-p, m, _ = run(world(), "prune", "--golden", G, "--updater", U)
-check(U in m["ds"], "an updater a clone stands on is kept")
+# 5. closed: the backup plan's pre-snapshot command
+g, m = pool()
+p, _ = run(m, "closed", "--pre", PRE, g, "p/vm/golden/mac")
+check(p.returncode == 0, f"closed: every golden closed ({p.stderr})")
+_, m = run(m, "open", "--golden", g, "--pre", PRE)
+p, _ = run(m, "closed", "--pre", PRE, g, "p/vm/golden/mac")
+check(p.returncode == 1 and "open" in p.stderr, "closed: an open golden says no")
 
+# 6. prune: dated versions only, keep N, a used one stays, v<N> never
+g, m = pool()
+for i, d in enumerate(["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]):
+    m["ds"][g]["snaps"].append({"n": d, "txg": 20 + i, "content": d})
+m["ds"]["p/vm/dev-0/win"]["origin"] = f"{g}@2026-12-01"
+p, m = run(m, "prune", "--golden", g, "--keep", "2")
+check(p.returncode == 0, f"prune: {p.stderr}")
+check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", "2026-12-01", "2026-12-03", "2026-12-04"], f"prune: newest 2, the used one, no v<N> touched ({snaps(m, g)})")
+refused(pool()[1], ["prune", "--golden", g], "prune without the owner's number", "positive number")
+
+print("golden tool:", "FAIL" if fail else "all checks pass")
 sys.exit(fail)

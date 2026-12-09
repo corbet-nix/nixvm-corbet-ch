@@ -112,6 +112,47 @@ let
       };
     }
   ) "lap";
+  # a VM configuration (facts.boards) and the daily update's facts
+  boardFacts = facts // {
+    disks = map (r: if r.purpose == "headless" && r.os == "win" then r // { board = "win"; base = "2026-12-10"; } else r) facts.disks;
+    boards.win = {
+      uuid = "00000000-0000-4000-8000-000000000001";
+      smbios.system.product = "Example";
+      cards = [ "02:00:00:00:00:01" ];
+      uefi = {
+        code = "edk2-x86_64-code.fd";
+        varsTemplate = "edk2-i386-vars.fd";
+        boot = [
+          {
+            number = 3;
+            title = "Example";
+            partition = {
+              number = 1;
+              start = 2048;
+              size = 131072;
+              guid = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+            };
+            path = "\\EFI\\Example\\boot.efi";
+          }
+        ];
+        bootOrder = [ 3 ];
+        carriedVendors = [ "11111111-2222-4333-8444-555555555555" ];
+      };
+    };
+    update.rollbackPoint = "TEST_ROLLBACK_POINT";
+  };
+  withFacts = f: extra: [
+    layoutModule
+    {
+      nixvm.layout = {
+        enable = true;
+        host = "big";
+        facts = f;
+      } // extra;
+    }
+  ];
+  boarded = evalNixos (withFacts boardFacts { firmwareDir = "/firmware"; });
+  bb = boarded.nixvm.layout.resolved;
   withDisks = disks: [
     layoutModule
     {
@@ -239,4 +280,23 @@ in
   (check "layout/off-by-default-adds-no-udev-line" (
     !(lib.hasInfix "zvol/tank" (evalNixos [ layoutModule ]).services.udev.extraRules)
   ) "")
+  (check "layout/a-row-resolves-its-board-and-a-dated-base" (
+    (bb.board "headless" "win").uuid == "00000000-0000-4000-8000-000000000001"
+    && bb.board "golden" "win" == null
+    && bb.version "headless" "win" == "tank/vm/golden/win@2026-12-10"
+    && bb.update.rollbackPoint == "TEST_ROLLBACK_POINT"
+    && bb.update.keep == null
+  ) (bb.version "headless" "win"))
+  (check "layout/the-declared-store-is-a-build-from-the-firmware-dir" (
+    lib.isDerivation (bb.uefiVars "win")
+  ) "")
+  (check "layout/the-uefi-tool-is-installed-with-a-board" (lib.any (
+    p: (p.name or "") == "nixvm-uefi-tpm"
+  ) boarded.environment.systemPackages) "")
+  (check "layout/an-unknown-board-is-refused" (buildFails (
+    withFacts (boardFacts // { boards = { }; }) { }
+  )) "")
+  (check "layout/a-rollback-point-named-like-a-version-is-refused" (buildFails (
+    withFacts (boardFacts // { update.rollbackPoint = "2026-12-10"; }) { }
+  )) "")
 ]
