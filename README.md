@@ -408,6 +408,18 @@ runs the native and list selections, and the manual `heavy` job runs `all-system
 - `modules/layout` derives paths, names, dataset declarations, backup pairs, and udev
   rules. It creates no dataset and touches no pool.
 
+## Design direction
+
+Design decisions for the system this repository is part of. Items under "Planned" are not built yet.
+
+- VM storage is laid out by purpose and OS and generated from a declaration.
+
+Planned:
+
+- GPU desktop VMs are supported per OS.
+- Firmware, UEFI and TPM state are part of the declared VM configuration, not of the image.
+- Golden images are updated as a daily pipeline: snapshot, update, test.
+
 ## Licence
 
 Outbound licence is `MIT OR Apache-2.0`. See `LICENSE-MIT` and `LICENSE-APACHE`; every source file carries `SPDX-License-Identifier: MIT OR Apache-2.0`.
