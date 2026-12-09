@@ -63,6 +63,10 @@ if v == "get":
         print({"createtxg": str(x["txg"]), "clones": ",".join(clones(tgt))}[prop]); sys.exit(0)
     d = ds.get(tgt)
     if d is None: die("no dataset")
+    if prop.startswith("written@"):
+        x = snap(tgt + "@" + prop.split("@", 1)[1])
+        if x is None: die("no snapshot")
+        print("0" if x["content"] == d["content"] else "4096"); sys.exit(0)
     print({"readonly": d["ro"], "origin": d.get("origin") or "-"}[prop]); sys.exit(0)
 if v == "set":
     k, val = a[1].split("="); d = ds[a[2]]
@@ -125,79 +129,67 @@ with open(os.path.join(bindir, "zfs"), "w") as f:
     f.write(STUB.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
 os.chmod(os.path.join(bindir, "zfs"), 0o755)
 st_path = os.path.join(tmp, "state.json")
-PRE = "PRE_NAME_FOR_TESTS"
+D = "2026-12-10"
 
-# 1. the passing day: open -> (the update writes) -> close -> (the test clone) -> finish
+# 1. the passing day: open (the freeze) -> the update writes the head -> close; the freeze is the newest version, the head is the new golden
 g, m = pool()
-p, m = run(m, "open", "--golden", g, "--pre", PRE)
+p, m = run(m, "open", "--golden", g, "--date", D)
 check(p.returncode == 0, f"open: {p.stderr}")
-check(snaps(m, g)[-1] == PRE and m["ds"][g]["ro"] == "off", "open: the rollback point is the newest snapshot and the golden is writable")
+check(snaps(m, g)[-1] == D and m["ds"][g]["ro"] == "off", "open: the freeze is the newest snapshot and the golden is writable")
+check(next(x for x in m["ds"][g]["snaps"] if x["n"] == D)["content"] == "v5", "open: the freeze holds the golden as it was before the update")
 write(m, g, "updated")
-p, m = run(m, "close", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
+p, m = run(m, "close", "--golden", g, "--date", D)
 check(p.returncode == 0, f"close: {p.stderr}")
-check(m["ds"][g]["ro"] == "on" and snaps(m, g)[-1] == "2026-12-10", "close: readonly, the version is the newest snapshot")
-p, m = run(m, "finish", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
-check(p.returncode == 0, f"finish: {p.stderr}")
-check(PRE not in snaps(m, g) and "2026-12-10" in snaps(m, g) and m["ds"][g]["content"] == "updated", "finish: the version stays, the rollback point goes")
+check(m["ds"][g]["ro"] == "on" and m["ds"][g]["content"] == "updated" and snaps(m, g)[-1] == D, "close: readonly, the updated head is the golden, the freeze stays")
 p, _ = run(m, "base", g)
-check(p.stdout.strip() == f"{g}@2026-12-10", f"base: the newest version ({p.stdout.strip()})")
+check(p.stdout.strip() == f"{g}@{D}", f"base: the newest version is the freeze (clones run one update behind) ({p.stdout.strip()})")
+# a second run of the same day after a passing one is refused (something was written since the freeze)
+refused_m = m
 
-# 2. the failing day: open -> write -> close -> rollback (the test clone is gone) -> the golden is what it was, nothing of the run is left
+# 2. the failing day: open -> write -> rollback: the golden is what it was, the freeze stays as a version, readonly
 g, m = pool()
-_, m = run(m, "open", "--golden", g, "--pre", PRE)
+_, m = run(m, "open", "--golden", g, "--date", D)
 write(m, g, "broken")
-_, m = run(m, "close", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
-p, m = run(m, "rollback", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
+p, m = run(m, "rollback", "--golden", g, "--date", D)
 check(p.returncode == 0, f"rollback: {p.stderr}")
-check(m["ds"][g]["content"] == "v5" and m["ds"][g]["ro"] == "on", "rollback: the content before the run, readonly")
-check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017"], f"rollback: neither the version nor the rollback point is left ({snaps(m, g)})")
+check(m["ds"][g]["content"] == "v5" and m["ds"][g]["ro"] == "on", "rollback: the content before the update, readonly")
+check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", D], f"rollback: the freeze stays, nothing else is left ({snaps(m, g)})")
 check(not any("-r" in l.split() for l in m["log"] if l.startswith("rollback")), "rollback: never -r")
+# 2b. the same day again after the rollback: nothing written since the freeze, so it is reused
+p, m = run(m, "open", "--golden", g, "--date", D)
+check(p.returncode == 0 and m["ds"][g]["ro"] == "off" and snaps(m, g).count(D) == 1, f"open again the same day after a rollback reuses the freeze ({p.stderr})")
 
-# 3. rollback of a run that died between open and close (no version yet)
-g, m = pool()
-_, m = run(m, "open", "--golden", g, "--pre", PRE)
-write(m, g, "half")
-p, m = run(m, "rollback", "--golden", g, "--pre", PRE)
-check(p.returncode == 0 and m["ds"][g]["content"] == "v5" and PRE not in snaps(m, g) and m["ds"][g]["ro"] == "on", f"rollback after a dead run: {p.stderr}")
-
-# 4. REFUSALS that change nothing
+# 3. REFUSALS that change nothing
 def refused(state, args, what, needle):
     before = json.dumps(state["ds"], sort_keys=True)
     p, after = run(state, *args)
     check(p.returncode == 1 and "REFUSED" in p.stderr and needle in p.stderr, f"{what}: refused with '{needle}' ({p.stderr.strip()})")
     check(json.dumps(after["ds"], sort_keys=True) == before, f"{what}: nothing changed")
 
+refused(refused_m, ["open", "--golden", "p/vm/golden/win", "--date", D], "a second run after a passing one the same day", "already ran")
 g, m = pool()
-_, m = run(m, "open", "--golden", g, "--pre", PRE)
-refused(m, ["open", "--golden", g, "--pre", PRE], "open twice", "did not end")
-# a backup snapshot slipped in after the rollback point
+_, m = run(m, "open", "--golden", g, "--date", D)
+refused(m, ["open", "--golden", g, "--date", D], "open twice", "a run is open")
+# a backup snapshot slipped in after the freeze
 m["txg"] += 1; m["ds"][g]["snaps"].append({"n": "2026-12-10-030000", "txg": m["txg"], "content": "x"})
-refused(m, ["close", "--golden", g, "--pre", PRE, "--version", "2026-12-10"], "close with a later snapshot", "not")
-refused(m, ["rollback", "--golden", g, "--pre", PRE], "rollback over a foreign snapshot", "decide by hand")
-
+refused(m, ["close", "--golden", g, "--date", D], "close with a later snapshot", "not")
+refused(m, ["rollback", "--golden", g, "--date", D], "rollback over a foreign snapshot", "decide by hand")
 g, m = pool()
-_, m = run(m, "open", "--golden", g, "--pre", PRE)
-_, m = run(m, "close", "--golden", g, "--pre", PRE, "--version", "2026-12-10")
-m["ds"]["p/vm/dev-0/win"]["origin"] = f"{g}@2026-12-10"  # the test clone still stands on the version
-refused(m, ["rollback", "--golden", g, "--pre", PRE, "--version", "2026-12-10"], "rollback under the test clone", "test clone")
-refused(m, ["close", "--golden", g, "--pre", PRE, "--version", "2026-12-10"], "close twice", "not")
-
-g, m = pool()
+refused(m, ["close", "--golden", g, "--date", D], "close without open", "was not opened")
+refused(m, ["rollback", "--golden", g, "--date", D], "rollback without a freeze", "nothing to roll back")
+refused(m, ["open", "--golden", g, "--date", "v6"], "a date that is not a date", "YYYY-MM-DD")
 m["ds"][g]["ro"] = "off"
-refused(m, ["open", "--golden", g, "--pre", PRE], "open a writable golden", "not readonly")
-refused(m, ["close", "--golden", g, "--pre", PRE, "--version", "2026-12-10"], "close without open", "was not opened")
-refused(m, ["close", "--golden", g, "--pre", PRE, "--version", "v6"], "a version that is not a date", "YYYY-MM-DD")
-refused(m, ["open", "--golden", g, "--pre", "2026-12-10"], "a rollback point named like a version", "form of a version")
+refused(m, ["open", "--golden", g, "--date", D], "open a writable golden", "not readonly")
 
-# 5. closed: the backup plan's pre-snapshot command
+# 4. closed: the backup plan's pre-snapshot command
 g, m = pool()
-p, _ = run(m, "closed", "--pre", PRE, g, "p/vm/golden/mac")
+p, _ = run(m, "closed", g, "p/vm/golden/mac")
 check(p.returncode == 0, f"closed: every golden closed ({p.stderr})")
-_, m = run(m, "open", "--golden", g, "--pre", PRE)
-p, _ = run(m, "closed", "--pre", PRE, g, "p/vm/golden/mac")
+_, m = run(m, "open", "--golden", g, "--date", D)
+p, _ = run(m, "closed", g, "p/vm/golden/mac")
 check(p.returncode == 1 and "open" in p.stderr, "closed: an open golden says no")
 
-# 6. prune: dated versions only, keep N, a used one stays, v<N> never
+# 5. prune: dated versions only, keep N, a used one stays, v<N> never
 g, m = pool()
 for i, d in enumerate(["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]):
     m["ds"][g]["snaps"].append({"n": d, "txg": 20 + i, "content": d})

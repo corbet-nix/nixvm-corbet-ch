@@ -76,7 +76,7 @@
 
       packages = forAllSystems (system: {
         cwld = nixpkgs.legacyPackages.${system}.callPackage ./packages/cwld.nix { src = cwld-src; };
-        # a golden VM image's versions: the daily in-place update (open / close / finish / rollback; closed = the backup plan's guard), base, prune
+        # a golden VM image's versions: freeze, then update (open = the freeze / close / rollback; closed = the backup plan's guard), base, prune
         nixvm-golden = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-golden { };
         # a VM's UEFI variable store and TPM state as configuration: render / install / drift / capture, and `.vars` (the declared store's build)
         nixvm-uefi-tpm = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-uefi-tpm { };
@@ -151,8 +151,8 @@
           }) systems
         )
         // {
-          # The golden tool RUN against a simulated pool (a stub `zfs` with OpenZFS's rollback rule): the daily update's passing and failing day,
-          # a dead run's rollback, the refusals that change nothing, the backup guard, the retention. A real run, not an eval.
+          # The golden tool RUN against a simulated pool (a stub `zfs` with OpenZFS's rollback rule): freeze then update, the passing and failing day,
+          # the same day again, the refusals that change nothing, the backup guard, the retention. A real run, not an eval.
           golden-tool =
             nixpkgs.legacyPackages.${buildSystem}.runCommand "nixvm-golden-tool-tests"
               { nativeBuildInputs = [ nixpkgs.legacyPackages.${buildSystem}.python3 ]; }

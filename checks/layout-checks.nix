@@ -139,7 +139,7 @@ let
         carriedVendors = [ "11111111-2222-4333-8444-555555555555" ];
       };
     };
-    update.rollbackPoint = "TEST_ROLLBACK_POINT";
+    update.keep = 3;
   };
   withFacts = f: extra: [
     layoutModule
@@ -284,8 +284,7 @@ in
     (bb.board "headless" "win").uuid == "00000000-0000-4000-8000-000000000001"
     && bb.board "golden" "win" == null
     && bb.version "headless" "win" == "tank/vm/golden/win@2026-12-10"
-    && bb.update.rollbackPoint == "TEST_ROLLBACK_POINT"
-    && bb.update.keep == null
+    && bb.update.keep == 3
   ) (bb.version "headless" "win"))
   (check "layout/the-declared-store-is-a-build-from-the-firmware-dir" (
     lib.isDerivation (bb.uefiVars "win")
@@ -295,8 +294,5 @@ in
   ) boarded.environment.systemPackages) "")
   (check "layout/an-unknown-board-is-refused" (buildFails (
     withFacts (boardFacts // { boards = { }; }) { }
-  )) "")
-  (check "layout/a-rollback-point-named-like-a-version-is-refused" (buildFails (
-    withFacts (boardFacts // { update.rollbackPoint = "2026-12-10"; }) { }
   )) "")
 ]

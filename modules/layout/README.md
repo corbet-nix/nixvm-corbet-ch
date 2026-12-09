@@ -17,24 +17,27 @@ once, as facts (`nixvm.layout.facts`: hosts, disk rows, backup), and reads every
 The same functions are `lib.layout` of the flake (`(nixvm.lib.layout facts "host")`), for a plane that has no NixOS module system (a distro host via
 system-manager, a Home Manager module, a pure dataset catalog).
 
-## Versions of a golden: the daily update in place
+## Versions of a golden: freeze, then update
 
-A golden's versions are its snapshots: `@v<N>` (cut by hand earlier; the tool never prunes them) and `@YYYY-MM-DD` (one per day the update passes).
-Between runs a golden is `readonly=on` and is never booted. The daily update is a pipeline on the golden ITSELF, driven by the consumer; its root
-steps are `nixvm-golden`:
+A golden's versions are its snapshots: `@v<N>` (cut by hand earlier; the tool never prunes them) and `@YYYY-MM-DD` (the daily FREEZE: the golden as
+it was before that day's update). Between runs a golden is `readonly=on`. The daily update is a pipeline on the golden ITSELF, driven by the
+consumer; its root steps are `nixvm-golden`:
 
-1. `open`: the rollback point `@<update.rollbackPoint>` (the snapshot the run holds), then `readonly=off`;
-2. the consumer boots the golden itself, installs the updates, shuts it down;
-3. `close`: `readonly=on`, then the day's version `@YYYY-MM-DD` (refused unless the rollback point is still the newest snapshot);
-4. the consumer tests a clone of the version (it boots and passes the consumer's verification);
-5. `finish`: the version stays, the rollback point goes; or, on any failure, the consumer destroys its test clone and `rollback` destroys the run's
-   version, rolls the golden back to the rollback point (then the newest snapshot: `zfs rollback` without `-r`, so nothing else can be lost) and
-   destroys it. A snapshot newer than the rollback point that is not the run's own version is never destroyed: `rollback` refuses.
+1. `open --date <today>`: the freeze `@<today>` (the way back), then `readonly=off`. A second run of the same day reuses the freeze when nothing was
+   written since it (an earlier run of the day was rolled back) and is refused when something was (the day's update already ran);
+2. the consumer boots the golden itself, installs the updates, shuts it down, and VERIFIES IT IN PLACE (the golden boots again to the consumer's
+   facts check);
+3. `close`: `readonly=on`; the updated head IS the new golden (refused unless the freeze is still the newest snapshot);
+4. on any failure instead: `rollback` rolls the golden back to the freeze (`zfs rollback` without `-r`: only while the freeze is the newest snapshot,
+   so nothing else can be lost) and sets `readonly=on`; the freeze stays, a version like any other.
 
-`closed` is for the backup plan: as its pre-snapshot command (and with the plan skipping a snapshot when that command fails) a backup snapshot never
-lands between a rollback point and its rollback, also when a run died half way. `prune --keep N` keeps the newest N dated versions and every one a
-clone uses; `update.keep = null` means nothing is pruned. The tool refuses, never forces; see `packages/nixvm-golden/nixvm-golden.sh`. Tested by the
-flake check `golden-tool` against a simulated pool with OpenZFS's rollback rule (`checks/golden/golden-test.py`).
+**A clone is made from a version, never from the head, so clones run one update behind**: the day's result becomes a clone origin when the next
+run freezes it. A consumer that moves its clones onto `base` (the newest version) at every run keeps them exactly one behind.
+
+`closed` is for the backup plan: as its pre-snapshot command (with the plan skipping a snapshot when that command fails) a backup snapshot never
+lands while a run has a golden open, so it can never stand between the freeze and a rollback. `prune --keep N` keeps the newest N dated versions and
+every one a clone uses; `update.keep = null` means nothing is pruned. The tool refuses, never forces; see `packages/nixvm-golden/nixvm-golden.sh`.
+Tested by the flake check `golden-tool` against a simulated pool with OpenZFS's rollback rule (`checks/golden/golden-test.py`).
 
 ## A VM's configuration beyond its disk: board, TPM, UEFI
 

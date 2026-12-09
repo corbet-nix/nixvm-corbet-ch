@@ -20,14 +20,13 @@
 #                                                                     identity, the TPM model, the UEFI build and the declared variables. Its
 #                                                                     secret half (the TPM state, the guest's own variables) is NOT here: a VM
 #                                                                     secret of the consumer, installed at each cold start (nixvm-uefi-tpm)
-#   update         = { rollbackPoint ? null; keep ? null; }        the daily update of the goldens (nixvm-golden): the name of the rollback
-#                                                                     snapshot a run holds, and how many dated versions the retention keeps
-#                                                                     (null: nothing is pruned)
+#   update         = { keep ? null; }                              the daily update of the goldens (nixvm-golden: freeze, then update): how many
+#                                                                     dated versions the retention keeps (null: nothing is pruned)
 #   backup         = { hosts = [ ]; purposes = [ ]; root = null;    which hosts' purposes are replicated, and the mirror root: <root>/<purpose>/<os>;
 #                      properties = { }; }                          the hull's creation-time properties (the source's encoding: a received filesystem keeps it)
 #
-# VERSIONS: a golden's versions are its snapshots `@v<N>` (hand-cut) and `@YYYY-MM-DD` (the daily update: snapshot, boot the golden itself, update,
-# shut down, test a clone, keep the day's version or roll back); `version` resolves a row's `base`. The tool (packages/nixvm-golden) is the other
+# VERSIONS: a golden's versions are its snapshots `@v<N>` (hand-cut) and `@YYYY-MM-DD` (the daily FREEZE before that day's update, which then runs on
+# the golden itself and is verified in place; a failure rolls back to the freeze); `version` resolves a row's `base`. Clones run one update behind. The tool (packages/nixvm-golden) is the other
 # half of that rule.
 { }:
 let
@@ -70,7 +69,6 @@ let
       label = h.label or host;
       boards = facts.boards or { };
       update = {
-        rollbackPoint = null;
         keep = null;
       }
       // (facts.update or { });

@@ -8,7 +8,7 @@
 #     hypervisor domains, a clone tool, a dataset plane, a backup plan) read it instead of writing a path again;
 #   - the device-node ownership of every zvol row that names an `owner` (one exact udev line each);
 #   - the golden tool `nixvm-golden` (packages/nixvm-golden: a golden's versions are its snapshots `@v<N>` and `@YYYY-MM-DD`; the daily in-place
-#     update's root steps open / close / finish / rollback, `closed` for the backup plan's pre-snapshot command, `base`, `prune`) in the system
+#     update's root steps open (the freeze) / close / rollback, `closed` for the backup plan's pre-snapshot command, `base`, `prune`) in the system
 #     profile, and as `nixvm.layout.package` for a consumer's own units;
 #   - a VM's CONFIGURATION beyond its disk (`facts.boards`, a row's `board`): board identity, TPM model, UEFI build and declared variables; with
 #     `firmwareDir` set, `resolved.uefiVars <board>` is the declared variable store (a store path, built by nixvm-uefi-tpm), and the tool
@@ -223,11 +223,6 @@ let
         description = "VM configurations beyond the disk: board identity, TPM, UEFI build and declared variables (their secret half is the consumer's).";
       };
       update = {
-        rollbackPoint = mkOption {
-          type = types.nullOr (types.strMatching "[A-Za-z0-9_.:-]+");
-          default = null;
-          description = "The name of the snapshot a daily update run holds as its rollback point (nixvm-golden open/close/rollback/closed).";
-        };
         keep = mkOption {
           type = types.nullOr types.ints.positive;
           default = null;
@@ -306,7 +301,7 @@ in
       type = types.package;
       default = pkgs.callPackage ../../packages/nixvm-golden { };
       defaultText = lib.literalExpression "nixvm's nixvm-golden";
-      description = "The golden tool (open / close / finish / rollback / closed, base, prune).";
+      description = "The golden tool (open / close / rollback / closed, base, prune).";
     };
     uefiPackage = mkOption {
       type = types.package;
@@ -348,10 +343,6 @@ in
       {
         assertion = lib.all (b: !b.uefi.secureBoot && !b.uefi.enrolledKeys) (lib.attrValues facts.boards);
         message = "nixvm.layout: Secure Boot and enrolled keys are not built into a declared store yet (nixvm-uefi-tpm vars)";
-      }
-      {
-        assertion = facts.update.rollbackPoint == null || builtins.match "v[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}" facts.update.rollbackPoint == null;
-        message = "nixvm.layout: update.rollbackPoint must not have the form of a version";
       }
       {
         assertion = !(lib.elem cfg.host facts.backup.hosts) || facts.backup.root != null;

@@ -50,7 +50,7 @@ evaluation time:
 | `systemManagerModules.vm-host` | the system-manager delivery of the hypervisor stance (`modules/vm-host/arch.nix`) |
 | `systemManagerModules.default` | the same module as `vm-host` |
 | `packages.<system>.cwld` | the `cwld` runtime, built from the locked `cwld-src` input |
-| `packages.<system>.nixvm-golden` | the golden-image version tool (the daily in-place update: `open`, `close`, `finish`, `rollback`, `closed`; `base`, `prune`) |
+| `packages.<system>.nixvm-golden` | the golden-image version tool (the daily update, freeze then update: `open`, `close`, `rollback`, `closed`; `base`, `prune`) |
 | `packages.<system>.nixvm-uefi-tpm` | a VM's UEFI store and TPM state as configuration (`render`, `install`, `drift`, `capture`; `.vars` builds a declared store) |
 | `lib.mkDomainXML` | the pure domain-XML renderer used by `guests` |
 | `lib.toolchain` | the package and architecture catalogue (`lib/toolchain.nix`) |
@@ -130,7 +130,6 @@ evaluation time:
 | `nixvm.layout.facts.disks.*.owner.mode` | `strMatching 0[0-7]{3}` | `"0660"` | Mode of the zvol's device node. |
 | `nixvm.layout.facts.disks.*.board` | `nullOr str` | `null` | The VM configuration (`facts.boards`) the disk's domains boot with. |
 | `nixvm.layout.facts.boards` | `attrsOf submodule` | `{ }` | VM configurations: `uuid`, `smbios`, `cards`, `diskSerial`, `tpm.{model,version}`, `uefi.{code,varsTemplate,secureBoot,enrolledKeys,boot,bootOrder,carriedVendors}`. |
-| `nixvm.layout.facts.update.rollbackPoint` | `nullOr str` | `null` | The snapshot name a daily update run holds as its rollback point. |
 | `nixvm.layout.facts.update.keep` | `nullOr positive int` | `null` | Dated versions the retention keeps; `null`: nothing is pruned. |
 | `nixvm.layout.facts.backup` | `submodule` | see child options | The fleet's backup pairing. |
 | `nixvm.layout.facts.backup.hosts` | `listOf str` | `[ ]` | Hosts whose purposes below are replicated. |
