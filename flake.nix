@@ -152,7 +152,7 @@
         )
         // {
           # The golden tool RUN against a simulated pool (a stub `zfs` with OpenZFS's rollback rule): freeze then update, the passing and failing day,
-          # the same day again, the refusals that change nothing, the backup guard, the retention. A real run, not an eval.
+          # the same day again (also across a backup snapshot), the refusals that change nothing, the backup guard, the retention. A real run, not an eval.
           golden-tool =
             nixpkgs.legacyPackages.${buildSystem}.runCommand "nixvm-golden-tool-tests"
               { nativeBuildInputs = [ nixpkgs.legacyPackages.${buildSystem}.python3 ]; }

@@ -55,19 +55,26 @@ if v == "list":
     ok = snap(tgt) is not None if "@" in tgt else tgt in ds
     if ok: print(tgt)
     sys.exit(0 if ok else 1)
+# written@S of T: 0 when T holds S's content, or only freed blocks of it (a discard: "trimmed_from"); referenced: "ref", 1000 by default
+def written(t, s):
+    return "0" if t["content"] == s["content"] or t.get("trimmed_from") == s["content"] else "4096"
 if v == "get":
     tgt, prop = a[-1], a[-2]
     if "@" in tgt:
         x = snap(tgt)
         if x is None: die("no snapshot")
-        print({"createtxg": str(x["txg"]), "clones": ",".join(clones(tgt))}[prop]); sys.exit(0)
+        if prop.startswith("written@"):
+            y = snap(split(tgt)[0] + "@" + prop.split("@", 1)[1])
+            if y is None or y["txg"] > x["txg"]: die("no such earlier snapshot")
+            print(written(x, y)); sys.exit(0)
+        print({"createtxg": str(x["txg"]), "clones": ",".join(clones(tgt)), "referenced": str(x.get("ref", 1000))}[prop]); sys.exit(0)
     d = ds.get(tgt)
     if d is None: die("no dataset")
     if prop.startswith("written@"):
         x = snap(tgt + "@" + prop.split("@", 1)[1])
         if x is None: die("no snapshot")
-        print("0" if x["content"] == d["content"] else "4096"); sys.exit(0)
-    print({"readonly": d["ro"], "origin": d.get("origin") or "-"}[prop]); sys.exit(0)
+        print(written(d, x)); sys.exit(0)
+    print({"readonly": d["ro"], "origin": d.get("origin") or "-", "referenced": str(d.get("ref", 1000))}[prop]); sys.exit(0)
 if v == "set":
     k, val = a[1].split("="); d = ds[a[2]]
     if k == "readonly": d["ro"] = val
@@ -75,7 +82,7 @@ if v == "set":
 if v == "snapshot":
     d, s = split(a[-1])
     if snap(a[-1]): die("dataset already exists")
-    m["txg"] += 1; ds[d]["snaps"].append({"n": s, "txg": m["txg"], "content": ds[d]["content"]}); save(); sys.exit(0)
+    m["txg"] += 1; ds[d]["snaps"].append({"n": s, "txg": m["txg"], **{k: ds[d][k] for k in ("content", "ref", "trimmed_from") if k in ds[d]}}); save(); sys.exit(0)
 if v == "destroy":
     tgt = a[-1]; x = snap(tgt)
     if x is None: die("no snapshot")
@@ -86,7 +93,11 @@ if v == "rollback":
     if "-r" in a or "-R" in a: die("the tool must never roll back with -r/-R")
     tgt = a[-1]; d, _ = split(tgt); x = snap(tgt)
     if max(y["txg"] for y in ds[d]["snaps"]) != x["txg"]: die("more recent snapshots exist; use -r")
-    ds[d]["content"] = x["content"]; save(); sys.exit(0)
+    ds[d]["content"] = x["content"]
+    for k in ("ref", "trimmed_from"):
+        ds[d].pop(k, None)
+        if k in x: ds[d][k] = x[k]
+    save(); sys.exit(0)
 die("stub: unknown " + " ".join(a))
 '''
 
@@ -159,6 +170,42 @@ check(not any("-r" in l.split() for l in m["log"] if l.startswith("rollback")), 
 p, m = run(m, "open", "--golden", g, "--date", D)
 check(p.returncode == 0 and m["ds"][g]["ro"] == "off" and snaps(m, g).count(D) == 1, f"open again the same day after a rollback reuses the freeze ({p.stderr})")
 
+# 2c. THE SAME DAY, A RUN MEETS ITS OWN FREEZE: run 1 froze @D and was rolled back; run 2 opens again, updates, and passes. Nothing new is frozen.
+g, m = pool()
+_, m = run(m, "open", "--golden", g, "--date", D)
+write(m, g, "broken")
+_, m = run(m, "rollback", "--golden", g, "--date", D)
+p, m = run(m, "open", "--golden", g, "--date", D)
+check(p.returncode == 0 and "earlier run of the day" in p.stdout and snaps(m, g)[-1] == D, f"2c: the second run reuses its own freeze ({p.stderr})")
+write(m, g, "updated")
+p, m = run(m, "close", "--golden", g, "--date", D)
+check(p.returncode == 0 and m["ds"][g]["ro"] == "on" and m["ds"][g]["content"] == "updated", f"2c: the second run closes ({p.stderr})")
+check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", D], f"2c: one freeze, nothing else ({snaps(m, g)})")
+
+# 2d. THE SAME DAY WITH A BACKUP SNAPSHOT AFTER THE FREEZE (@D, then a backup run's @D-094132, both of the same content):
+# the next run reuses the freeze, a failure rolls back without destroying the backup snapshot, and a later run still opens and closes over it.
+B = f"{D}-094132"
+g, m = pool()
+_, m = run(m, "open", "--golden", g, "--date", D)
+_, m = run(m, "rollback", "--golden", g, "--date", D)
+m["txg"] += 1; m["ds"][g]["snaps"].append({"n": B, "txg": m["txg"], "content": m["ds"][g]["content"]})
+p, m = run(m, "open", "--golden", g, "--date", D)
+check(p.returncode == 0 and m["ds"][g]["ro"] == "off" and B in p.stdout, f"2d: open reuses the freeze across the backup snapshot ({p.stderr.strip()})")
+check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", D, B], f"2d: open takes no second freeze ({snaps(m, g)})")
+write(m, g, "broken")
+p, m = run(m, "rollback", "--golden", g, "--date", D)
+check(p.returncode == 0 and m["ds"][g]["content"] == "v5" and m["ds"][g]["ro"] == "on", f"2d: the rollback returns to the freeze's content ({p.stderr.strip()})")
+check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", D, B], f"2d: the rollback destroys nothing ({snaps(m, g)})")
+check(not any("-r" in l.split() for l in m["log"] if l.startswith("rollback")), "2d: never -r")
+p, m = run(m, "open", "--golden", g, "--date", D)
+write(m, g, "updated")
+p, m = run(m, "close", "--golden", g, "--date", D)
+check(p.returncode == 0 and m["ds"][g]["ro"] == "on" and m["ds"][g]["content"] == "updated", f"2d: a later run closes over the backup snapshot ({p.stderr.strip()})")
+p, _ = run(m, "base", g)
+check(p.stdout.strip() == f"{g}@{D}", f"2d: the backup snapshot is no version; the freeze is ({p.stdout.strip()})")
+p, _ = run(m, "open", "--golden", g, "--date", D)
+check(p.returncode == 1 and "already ran" in p.stderr, f"2d: after the passing run the day is done ({p.stderr.strip()})")
+
 # 3. REFUSALS that change nothing
 def refused(state, args, what, needle):
     before = json.dumps(state["ds"], sort_keys=True)
@@ -170,10 +217,17 @@ refused(refused_m, ["open", "--golden", "p/vm/golden/win", "--date", D], "a seco
 g, m = pool()
 _, m = run(m, "open", "--golden", g, "--date", D)
 refused(m, ["open", "--golden", g, "--date", D], "open twice", "a run is open")
-# a backup snapshot slipped in after the freeze
+# a snapshot slipped in DURING the run, after it wrote: it differs from the freeze
+write(m, g, "x")
 m["txg"] += 1; m["ds"][g]["snaps"].append({"n": "2026-12-10-030000", "txg": m["txg"], "content": "x"})
-refused(m, ["close", "--golden", g, "--date", D], "close with a later snapshot", "not")
+refused(m, ["close", "--golden", g, "--date", D], "close with a later snapshot", "differs from it")
 refused(m, ["rollback", "--golden", g, "--date", D], "rollback over a foreign snapshot", "decide by hand")
+# a later snapshot with nothing written but blocks freed (a discard) is not the freeze either
+g, m = pool()
+_, m = run(m, "open", "--golden", g, "--date", D)
+_, m = run(m, "rollback", "--golden", g, "--date", D)
+m["txg"] += 1; m["ds"][g]["snaps"].append({"n": "2026-12-10-120000", "txg": m["txg"], "content": "v5-trimmed", "trimmed_from": "v5", "ref": 900})
+refused(m, ["open", "--golden", g, "--date", D], "open across a later snapshot that freed blocks", "differs from it")
 g, m = pool()
 refused(m, ["close", "--golden", g, "--date", D], "close without open", "was not opened")
 refused(m, ["rollback", "--golden", g, "--date", D], "rollback without a freeze", "nothing to roll back")

@@ -43,19 +43,23 @@ A golden's versions are its snapshots: `@v<N>` (cut by hand earlier; the tool ne
 it was before that day's update). Between runs a golden is `readonly=on`. The daily update is a pipeline on the golden ITSELF, driven by the
 consumer; its root steps are `nixvm-golden`:
 
-1. `open --date <today>`: the freeze `@<today>` (the way back), then `readonly=off`. A second run of the same day reuses the freeze when nothing was
-   written since it (an earlier run of the day was rolled back) and is refused when something was (the day's update already ran);
+1. `open --date <today>`: the freeze `@<today>` (the way back), then `readonly=off`. A second run of the same day reuses the freeze when the golden
+   still holds exactly it (an earlier run of the day was rolled back) and is refused when it does not (the day's update already ran);
 2. the consumer boots the golden itself, installs the updates, shuts it down, and VERIFIES IT IN PLACE (the golden boots again to the consumer's
    facts check);
-3. `close`: `readonly=on`; the updated head IS the new golden (refused unless the freeze is still the newest snapshot);
-4. on any failure instead: `rollback` rolls the golden back to the freeze (`zfs rollback` without `-r`: only while the freeze is the newest snapshot,
-   so nothing else can be lost) and sets `readonly=on`; the freeze stays, a version like any other.
+3. `close`: `readonly=on`; the updated head IS the new golden (refused when a snapshot newer than the freeze differs from it);
+4. on any failure instead: `rollback` returns the golden to the freeze's content (`zfs rollback` without `-r`, so nothing can be lost) and sets
+   `readonly=on`; the freeze stays, a version like any other.
+
+A snapshot newer than the freeze that holds exactly the freeze (nothing written since it, nothing freed: the same referenced bytes) is harmless: in
+practice the backup snapshot taken between two runs of the same day while the golden was closed. The runs reuse the freeze across it, close over it
+and roll back to it (it is then the newest snapshot with the freeze's content); a newer snapshot that differs from the freeze is refused.
 
 **A clone is made from a version, never from the head, so clones run one update behind**: the day's result becomes a clone origin when the next
 run freezes it. A consumer that moves its clones onto `base` (the newest version) at every run keeps them exactly one behind.
 
 `closed` is for the backup plan: as its pre-snapshot command (with the plan skipping a snapshot when that command fails) a backup snapshot never
-lands while a run has a golden open, so it can never stand between the freeze and a rollback. `prune --keep N` keeps the newest N dated versions and
+lands while a run has a golden open, so it can never stand between the freeze and a rollback with content of its own. `prune --keep N` keeps the newest N dated versions and
 every one a clone uses; `update.keep = null` means nothing is pruned. The tool refuses, never forces; see `packages/nixvm-golden/nixvm-golden.sh`.
 Tested by the flake check `golden-tool` against a simulated pool with OpenZFS's rollback rule (`checks/golden/golden-test.py`).
 

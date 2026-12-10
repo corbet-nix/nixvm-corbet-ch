@@ -6,13 +6,18 @@
 # THE DAILY UPDATE: freeze, then update (the caller boots the golden itself between `open` and `close`, updates it and verifies it in place):
 #   nixvm-golden open --golden G --date YYYY-MM-DD
 #       the freeze G@<date> (the way back), then readonly=off; the result of the update IS the new golden (its head). A second run of the same day
-#       reuses G@<date> when nothing was written since it (written@<date> = 0: an earlier run of the day was rolled back) and is REFUSED when
-#       something was (the day's update already ran). REFUSED when G is not readonly (a run is open) or G@<date> exists but is not the newest snapshot.
+#       reuses G@<date> when the golden still holds exactly the freeze (an earlier run of the day was rolled back) and is REFUSED when it does not
+#       (the day's update already ran). REFUSED when G is not readonly (a run is open), or when a snapshot newer than G@<date> differs from it.
 #   nixvm-golden close --golden G --date YYYY-MM-DD
-#       readonly=on: the updated head is the new golden. REFUSED unless G@<date> is G's newest snapshot (nothing slipped in during the run).
+#       readonly=on: the updated head is the new golden. REFUSED when a snapshot newer than G@<date> differs from it (something slipped in during
+#       the run).
 #   nixvm-golden rollback --golden G --date YYYY-MM-DD
-#       back to the freeze: `zfs rollback G@<date>` (never -r: it works only while the freeze is the newest snapshot), readonly=on. The freeze stays
-#       (it is the golden as it was, a version like any other). REFUSED, nothing changed, when a snapshot newer than G@<date> exists.
+#       back to the freeze, never with -r (`zfs rollback` reaches only the newest snapshot): to G@<date> itself, or to a newer snapshot that holds
+#       exactly the freeze; readonly=on. The freeze stays (it is the golden as it was, a version like any other). REFUSED, nothing changed, when a
+#       snapshot newer than G@<date> differs from it.
+#   THE FREEZE'S CONTENT: a snapshot newer than G@<date> is harmless when it holds exactly the freeze: nothing written since G@<date> (written@<date>
+#       = 0) and nothing freed (the same referenced bytes). That is the backup snapshot the nightly run takes between two runs of the same day,
+#       while the golden is closed: the runs reuse the freeze across it, close over it and roll back to it, and destroy nothing.
 #   nixvm-golden closed G...
 #       exit 0 when every G is readonly, else 1 and the reason: the backup plan's pre-snapshot command, so a backup snapshot never lands while a
 #       run has a golden open (it would stand between the freeze and a rollback).
@@ -52,7 +57,17 @@ case "$verb" in
   *) [[ "$golden" =~ $ds_re ]] || die "the golden '$golden' is not a dataset name" ;;
 esac
 case "$verb" in open | close | rollback) [[ "$day" =~ $dated_re ]] || die "--date '$day' is not YYYY-MM-DD" ;; esac
-written_since() { zfs get -H -p -o value "written@$day" "$golden"; }
+# $1 (the head or a snapshot newer than the freeze) holds exactly the freeze G@<date>: no block written since it, none freed (the same referenced bytes)
+same_as_freeze() {
+  [ "$(zfs get -H -p -o value "written@$day" "$1")" = 0 ] \
+    && [ "$(zfs get -H -p -o value referenced "$1")" = "$(zfs get -H -p -o value referenced "$golden@$day")" ]
+}
+# the run's way back: G@<date> while it is the newest snapshot, else the newest snapshot when it holds exactly the freeze; fails when it does not
+way_back() {
+  local n
+  n=$(newest "$golden")
+  if [ "$n" = "$golden@$day" ] || same_as_freeze "$n"; then echo "$n"; else return 1; fi
+}
 
 case "$verb" in
   base)
@@ -64,10 +79,14 @@ case "$verb" in
   open)
     ro "$golden" || die "$golden is not readonly: a run is open (nixvm-golden rollback first)"
     if exists "$golden@$day"; then
-      [ "$(newest "$golden")" = "$golden@$day" ] || die "$golden@$day exists but is not the newest snapshot ($(newest "$golden")): decide by hand"
-      [ "$(written_since)" = 0 ] || die "$golden@$day exists and $golden changed since: the update of $day already ran"
+      same_as_freeze "$golden" || die "$golden@$day exists and $golden changed since: the update of $day already ran"
+      wb=$(way_back) || die "$(newest "$golden") is newer than the freeze $golden@$day and differs from it: decide by hand"
       zfs set readonly=off "$golden"
-      echo "opened $golden (the freeze $golden@$day of an earlier run of the day, nothing written since)"
+      if [ "$wb" = "$golden@$day" ]; then
+        echo "opened $golden (the freeze $golden@$day of an earlier run of the day, nothing written since)"
+      else
+        echo "opened $golden (the freeze $golden@$day of an earlier run of the day, nothing written since; the newer $wb holds the same)"
+      fi
     else
       zfs snapshot "$golden@$day"
       zfs set readonly=off "$golden"
@@ -77,17 +96,21 @@ case "$verb" in
 
   close)
     exists "$golden@$day" || die "$golden@$day does not exist: $golden was not opened"
-    [ "$(newest "$golden")" = "$golden@$day" ] || die "$golden@$day is not $golden's newest snapshot ($(newest "$golden")): not closing"
+    way_back >/dev/null || die "$(newest "$golden") is newer than the freeze $golden@$day and differs from it: not closing"
     zfs set readonly=on "$golden"
     echo "closed $golden: the updated head is the new golden (the way back stays $golden@$day)"
     ;;
 
   rollback)
     exists "$golden@$day" || die "$golden@$day does not exist: nothing to roll back to"
-    [ "$(newest "$golden")" = "$golden@$day" ] || die "$(newest "$golden") is newer than the freeze $golden@$day: decide by hand"
-    zfs rollback "$golden@$day"
+    wb=$(way_back) || die "$(newest "$golden") is newer than the freeze $golden@$day and differs from it: decide by hand"
+    zfs rollback "$wb"
     zfs set readonly=on "$golden"
-    echo "rolled $golden back to $golden@$day"
+    if [ "$wb" = "$golden@$day" ]; then
+      echo "rolled $golden back to $golden@$day"
+    else
+      echo "rolled $golden back to $golden@$day (through the newer $wb, which holds the same)"
+    fi
     ;;
 
   closed)
