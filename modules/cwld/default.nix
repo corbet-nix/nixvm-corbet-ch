@@ -108,7 +108,7 @@ let
     };
   };
 
-  # The house classes, exactly as STATUS.md of the VM/GPU system decides them.
+  # The house classes.
   house = {
     dev = {
       memory = {

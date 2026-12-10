@@ -108,7 +108,7 @@ def pool(**extra):
         g: {"ro": "on", "content": "v5", "snaps": [
             {"n": "v2", "txg": 2, "content": "v2", "holds": ["image-keep"]},
             {"n": "v5", "txg": 5, "content": "v5"},
-            {"n": "2026-12-08-170017", "txg": 8, "content": "v5"},
+            {"n": "2030-12-08-170017", "txg": 8, "content": "v5"},
         ]},
         "p/vm/dev-0/win": {"ro": "off", "content": "v5", "snaps": [], "origin": f"{g}@v5"},
         "p/vm/golden/mac": {"ro": "on", "content": "m", "snaps": []},
@@ -140,7 +140,7 @@ with open(os.path.join(bindir, "zfs"), "w") as f:
     f.write(STUB.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
 os.chmod(os.path.join(bindir, "zfs"), 0o755)
 st_path = os.path.join(tmp, "state.json")
-D = "2026-12-10"
+D = "2030-12-10"
 
 # 1. the passing day: open (the freeze) -> the update writes the head -> close; the freeze is the newest version, the head is the new golden
 g, m = pool()
@@ -164,7 +164,7 @@ write(m, g, "broken")
 p, m = run(m, "rollback", "--golden", g, "--date", D)
 check(p.returncode == 0, f"rollback: {p.stderr}")
 check(m["ds"][g]["content"] == "v5" and m["ds"][g]["ro"] == "on", "rollback: the content before the update, readonly")
-check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", D], f"rollback: the freeze stays, nothing else is left ({snaps(m, g)})")
+check(snaps(m, g) == ["v2", "v5", "2030-12-08-170017", D], f"rollback: the freeze stays, nothing else is left ({snaps(m, g)})")
 check(not any("-r" in l.split() for l in m["log"] if l.startswith("rollback")), "rollback: never -r")
 # 2b. the same day again after the rollback: nothing written since the freeze, so it is reused
 p, m = run(m, "open", "--golden", g, "--date", D)
@@ -180,7 +180,7 @@ check(p.returncode == 0 and "earlier run of the day" in p.stdout and snaps(m, g)
 write(m, g, "updated")
 p, m = run(m, "close", "--golden", g, "--date", D)
 check(p.returncode == 0 and m["ds"][g]["ro"] == "on" and m["ds"][g]["content"] == "updated", f"2c: the second run closes ({p.stderr})")
-check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", D], f"2c: one freeze, nothing else ({snaps(m, g)})")
+check(snaps(m, g) == ["v2", "v5", "2030-12-08-170017", D], f"2c: one freeze, nothing else ({snaps(m, g)})")
 
 # 2d. THE SAME DAY WITH A BACKUP SNAPSHOT AFTER THE FREEZE (@D, then a backup run's @D-094132, both of the same content):
 # the next run reuses the freeze, a failure rolls back without destroying the backup snapshot, and a later run still opens and closes over it.
@@ -191,11 +191,11 @@ _, m = run(m, "rollback", "--golden", g, "--date", D)
 m["txg"] += 1; m["ds"][g]["snaps"].append({"n": B, "txg": m["txg"], "content": m["ds"][g]["content"]})
 p, m = run(m, "open", "--golden", g, "--date", D)
 check(p.returncode == 0 and m["ds"][g]["ro"] == "off" and B in p.stdout, f"2d: open reuses the freeze across the backup snapshot ({p.stderr.strip()})")
-check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", D, B], f"2d: open takes no second freeze ({snaps(m, g)})")
+check(snaps(m, g) == ["v2", "v5", "2030-12-08-170017", D, B], f"2d: open takes no second freeze ({snaps(m, g)})")
 write(m, g, "broken")
 p, m = run(m, "rollback", "--golden", g, "--date", D)
 check(p.returncode == 0 and m["ds"][g]["content"] == "v5" and m["ds"][g]["ro"] == "on", f"2d: the rollback returns to the freeze's content ({p.stderr.strip()})")
-check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", D, B], f"2d: the rollback destroys nothing ({snaps(m, g)})")
+check(snaps(m, g) == ["v2", "v5", "2030-12-08-170017", D, B], f"2d: the rollback destroys nothing ({snaps(m, g)})")
 check(not any("-r" in l.split() for l in m["log"] if l.startswith("rollback")), "2d: never -r")
 p, m = run(m, "open", "--golden", g, "--date", D)
 write(m, g, "updated")
@@ -219,14 +219,14 @@ _, m = run(m, "open", "--golden", g, "--date", D)
 refused(m, ["open", "--golden", g, "--date", D], "open twice", "a run is open")
 # a snapshot slipped in DURING the run, after it wrote: it differs from the freeze
 write(m, g, "x")
-m["txg"] += 1; m["ds"][g]["snaps"].append({"n": "2026-12-10-030000", "txg": m["txg"], "content": "x"})
+m["txg"] += 1; m["ds"][g]["snaps"].append({"n": "2030-12-10-030000", "txg": m["txg"], "content": "x"})
 refused(m, ["close", "--golden", g, "--date", D], "close with a later snapshot", "differs from it")
 refused(m, ["rollback", "--golden", g, "--date", D], "rollback over a foreign snapshot", "decide by hand")
 # a later snapshot with nothing written but blocks freed (a discard) is not the freeze either
 g, m = pool()
 _, m = run(m, "open", "--golden", g, "--date", D)
 _, m = run(m, "rollback", "--golden", g, "--date", D)
-m["txg"] += 1; m["ds"][g]["snaps"].append({"n": "2026-12-10-120000", "txg": m["txg"], "content": "v5-trimmed", "trimmed_from": "v5", "ref": 900})
+m["txg"] += 1; m["ds"][g]["snaps"].append({"n": "2030-12-10-120000", "txg": m["txg"], "content": "v5-trimmed", "trimmed_from": "v5", "ref": 900})
 refused(m, ["open", "--golden", g, "--date", D], "open across a later snapshot that freed blocks", "differs from it")
 g, m = pool()
 refused(m, ["close", "--golden", g, "--date", D], "close without open", "was not opened")
@@ -245,12 +245,12 @@ check(p.returncode == 1 and "open" in p.stderr, "closed: an open golden says no"
 
 # 5. prune: dated versions only, keep N, a used one stays, v<N> never
 g, m = pool()
-for i, d in enumerate(["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]):
+for i, d in enumerate(["2030-12-01", "2030-12-02", "2030-12-03", "2030-12-04"]):
     m["ds"][g]["snaps"].append({"n": d, "txg": 20 + i, "content": d})
-m["ds"]["p/vm/dev-0/win"]["origin"] = f"{g}@2026-12-01"
+m["ds"]["p/vm/dev-0/win"]["origin"] = f"{g}@2030-12-01"
 p, m = run(m, "prune", "--golden", g, "--keep", "2")
 check(p.returncode == 0, f"prune: {p.stderr}")
-check(snaps(m, g) == ["v2", "v5", "2026-12-08-170017", "2026-12-01", "2026-12-03", "2026-12-04"], f"prune: newest 2, the used one, no v<N> touched ({snaps(m, g)})")
+check(snaps(m, g) == ["v2", "v5", "2030-12-08-170017", "2030-12-01", "2030-12-03", "2030-12-04"], f"prune: newest 2, the used one, no v<N> touched ({snaps(m, g)})")
 refused(pool()[1], ["prune", "--golden", g], "prune without the owner's number", "positive number")
 
 print("golden tool:", "FAIL" if fail else "all checks pass")

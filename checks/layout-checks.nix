@@ -114,7 +114,7 @@ let
   ) "lap";
   # a VM configuration (facts.boards) and the daily update's facts
   boardFacts = facts // {
-    disks = map (r: if r.purpose == "headless" && r.os == "win" then r // { board = "win"; base = "2026-12-10"; } else r) facts.disks;
+    disks = map (r: if r.purpose == "headless" && r.os == "win" then r // { board = "win"; base = "2030-12-10"; } else r) facts.disks;
     boards.win = {
       uuid = "00000000-0000-4000-8000-000000000001";
       smbios.system.product = "Example";
@@ -351,7 +351,7 @@ in
   (check "layout/a-row-resolves-its-board-and-a-dated-base" (
     (bb.board "headless" "win").uuid == "00000000-0000-4000-8000-000000000001"
     && bb.board "golden" "win" == null
-    && bb.version "headless" "win" == "tank/vm/golden/win@2026-12-10"
+    && bb.version "headless" "win" == "tank/vm/golden/win@2030-12-10"
     && bb.update.keep == 3
   ) (bb.version "headless" "win"))
   (check "layout/the-declared-store-is-a-build-from-the-firmware-dir" (
