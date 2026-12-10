@@ -7,10 +7,11 @@ once, as facts (`nixvm.layout.facts`: hosts, disk rows, backup), and reads every
 | `resolved.` | what |
 |---|---|
 | `dataset p o`, `zvol p o`, `dir p`, `golden o`, `root` | the paths of a row, a purpose's filesystem, the tree |
-| `version p o` | `<golden>@<base>`: the version of golden/<os> a clone row is made from |
+| `follows` | the clone rows that follow their golden here (not runtime): disk, golden, the `kept` hull, the unit `nixvm-follow-<purpose>-<os>` |
+| `updateHost`, `isUpdateHost`, `replicas`, `sources`, `sendAs` | the one host goldens are updated on; the goldens this host receives from it (`nixvm-replica-<os>`); on the update host, the goldens others receive and the account they pull as |
 | `hostName p o`, `serviceName p o` | `p.o.vm.<label>`, `p-o-vm-<label>` |
 | `row p o`, `disks` | the facts of a row, all rows of the host |
-| `catalog` | the tree's dataset declarations (nixfs catalog shape): the root, one filesystem per purpose, every non-runtime row; goldens readonly |
+| `catalog` | the tree's dataset declarations (nixfs catalog shape): the root, one filesystem per purpose, every non-runtime row, the `kept` hull when a clone follows; goldens readonly |
 | `backupSources`, `backupCatalog` | source -> mirror (`<backup.root>/<purpose>`) per backed-up purpose, and the mirrors' declarations (receive-created) |
 | `udevRules` | one line per zvol row with an `owner` (the module installs them) |
 
@@ -23,7 +24,7 @@ A fleet that runs the same kinds of VM for every operating system declares them 
 
 | Fact | What it says |
 |---|---|
-| `purposes` | the purposes in order; `required = true` means every OS row must have it on each of its hosts; the other fields (`kind`, `runtime`, `owner`) are the defaults of every disk of that purpose |
+| `purposes` | the purposes in order; `required = true` means every OS row must have it on each of its hosts; the other fields (`kind`, `runtime`, `owner`, `clone`) are the defaults of every disk of that purpose |
 | `os` | one row per operating system: `os`, `hosts`, and `disks.<purpose>` with a disk row's fields (`hosts` defaults to the OS row's). An OS with a VM configuration carries its fields (`uuid`, `smbios`, `cards`, `diskSerial`, `tpm`, `uefi`) directly in the row; every disk of that OS then boots with it (`resolved.board`, `resolved.uefiVars <os>`) |
 | `exceptions` | a required purpose an OS row does not have, with its `reason`; `domains` lists domains a row names that no module defines because of it |
 
@@ -55,8 +56,25 @@ A snapshot newer than the freeze that holds exactly the freeze (nothing written 
 practice the backup snapshot taken between two runs of the same day while the golden was closed. The runs reuse the freeze across it, close over it
 and roll back to it (it is then the newest snapshot with the freeze's content); a newer snapshot that differs from the freeze is refused.
 
-**A clone is made from a version, never from the head, so clones run one update behind**: the day's result becomes a clone origin when the next
-run freezes it. A consumer that moves its clones onto `base` (the newest version) at every run keeps them exactly one behind.
+**A clone is made from a version, never from the head.** Which version: the golden's CURRENT one, the newest version the consumer's update flow
+ACCEPTED (`nixvm-golden accept G@V` after its checks; a hand-cut `v<N>` is accepted the same way). `accept` sets the user property
+`nixvm:accepted=on` on the snapshot and publishes the event (a file in `/run/nixvm-golden`); `current` prints the newest accepted version, `wait G HAVE`
+blocks until it is not HAVE (inotify on that directory, no timer). No row pins a version.
+
+## Clones that follow, replicas that receive
+
+A purpose with `clone = true` makes each of its disks a clone of its OS's golden that FOLLOWS the current version. For a disk the host keeps (not a
+runtime row; a dev clone's tool makes its own from `current`), the module renders a root oneshot `nixvm-follow-<purpose>-<os>` and a polkit rule that
+lets `follow.user` start it. The domain's start command starts it at a COLD start, before it opens the disk: `nixvm-seat follow` prepares a clone of
+the current version, renames the disk to `<root>/kept/<purpose>.<os>.<stamp>` (with its snapshots) and puts the new clone in its place. It never runs
+under an open device or a saved session (`follow.saves`), never destroys, and puts the old name back when a step fails. `nixvm-seat back` returns the
+newest kept disk and HOLDS it (follow leaves it alone) until `release`. Deleting kept disks is the operator's.
+
+`update.host` is the ONE host goldens are updated on. Every other host a golden row lists receives it: `nixvm-replica-<os>` pulls the accepted versions
+from `replicaFrom` over ssh, each as an incremental stream from the previous one, received without `-F` (a replica that diverged is refused), and accepts
+them locally. The unit pulls, then blocks on the update host's next acceptance (`nixvm-golden wait` over the same connection) and ends with the
+connection; a NetworkManager dispatcher starts it again when a connection comes up. On the update host the module delegates `zfs send` of those
+goldens to `update.sendAs` and makes the publish directory. `lib.units` renders the same units for a system-manager host.
 
 `closed` is for the backup plan: as its pre-snapshot command (with the plan skipping a snapshot when that command fails) a backup snapshot never
 lands while a run has a golden open, so it can never stand between the freeze and a rollback with content of its own. `prune --keep N` keeps the newest N dated versions and

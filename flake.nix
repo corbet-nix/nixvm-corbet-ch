@@ -78,6 +78,10 @@
         cwld = nixpkgs.legacyPackages.${system}.callPackage ./packages/cwld.nix { src = cwld-src; };
         # a golden VM image's versions: freeze, then update (open = the freeze / close / rollback; closed = the backup plan's guard), base, prune
         nixvm-golden = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-golden { };
+        # a disk that follows its golden's current version: made again at a cold start when the golden moved on, the replaced disk kept (follow / back)
+        nixvm-seat = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-seat { nixvm-golden = self.packages.${system}.nixvm-golden; };
+        # a golden received from its update host: the accepted versions, pulled, never -F (pull / follow)
+        nixvm-replica = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-replica { nixvm-golden = self.packages.${system}.nixvm-golden; };
         # a VM's UEFI variable store and TPM state as configuration: render / install / drift / capture, and `.vars` (the declared store's build)
         nixvm-uefi-tpm = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-uefi-tpm { };
       });
@@ -114,6 +118,8 @@
       # The VM tree as pure data, for planes without the NixOS module (a distro host, Home Manager, a pure dataset catalog):
       # `lib.layout.layout facts host` is what `nixvm.layout.resolved` holds. Builtins only.
       lib.layout = import ./lib/layout.nix { };
+      # the follow, replica and send units of a resolved layout, as plain `systemd.services` sets (a NixOS host or a system-manager host)
+      lib.units = import ./lib/units.nix { inherit lib; };
 
       # EVERY declared system's checks, evaluated from EVERY build platform -- so
       # `checks.x86_64-linux` contains both `eval-tests` (this platform) and
@@ -160,6 +166,22 @@
                 python3 ${./checks/golden/golden-test.py} ${
                   self.packages.${buildSystem}.nixvm-golden
                 }/bin/nixvm-golden
+                touch $out
+              '';
+          # The seat tool RUN against a simulated pool: follow (the old disk kept, never destroyed), the refusals, a failed swap put back, back/release.
+          seat-tool =
+            nixpkgs.legacyPackages.${buildSystem}.runCommand "nixvm-seat-tool-tests"
+              { nativeBuildInputs = [ nixpkgs.legacyPackages.${buildSystem}.python3 ]; }
+              ''
+                python3 ${./checks/seat/seat-test.py} ${self.packages.${buildSystem}.nixvm-seat}/bin/nixvm-seat
+                touch $out
+              '';
+          # The replica tool RUN against two simulated pools: only accepted versions travel, incrementally, never -F; a diverged replica is refused.
+          replica-tool =
+            nixpkgs.legacyPackages.${buildSystem}.runCommand "nixvm-replica-tool-tests"
+              { nativeBuildInputs = [ nixpkgs.legacyPackages.${buildSystem}.python3 ]; }
+              ''
+                python3 ${./checks/replica/replica-test.py} ${self.packages.${buildSystem}.nixvm-replica}/bin/nixvm-replica
                 touch $out
               '';
           # The UEFI/TPM tool RUN against nixpkgs' real edk2 variable store: render, the declared store, install, drift, refusal, capture.

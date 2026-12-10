@@ -9,20 +9,21 @@
 # Facts (the consumer's private data; nixosModules.layout takes the same shape as `nixvm.layout.facts`):
 #   hosts.<name>   = { pool; root ? "vm"; label ? <name>; }          the pool the host's tree is in, and the host label of its VM names
 #   purposes       = [ { purpose; required ? false;                  THE OS RULE: the purposes in order; a `required` one must exist for every OS row
-#                        kind ? ; runtime ? ; owner ? ; } ]           on each host of that row (or be named in `exceptions`); the other fields are the
-#                                                                     defaults of every disk of that purpose
+#                        kind ? ; runtime ? ; owner ? ;               on each host of that row (or be named in `exceptions`); the other fields are the
+#                        clone ? false; } ]                           defaults of every disk of that purpose. `clone`: its disks are clones of their
+#                                                                     OS's golden that FOLLOW its current version (below)
 #   os             = [ { os; hosts = [ <name> ... ];                 one row per operating system: its disks by purpose, each a disk row's fields
 #                        uuid ? ; smbios ? ; cards ? ; diskSerial ? ;  and, when the OS has one, its VM configuration's fields DIRECTLY in the row (a
 #                        tpm ? ; uefi ? ;                             `boards` entry's shape; present when `uuid` is set): every disk of the OS boots with it
 #                        disks.<purpose> = { hosts ? ; kind ? ;       (below) without purpose/os; `hosts` defaults to the OS row's. The rule derives
-#                          base ? ; volsize ? ; domains ? ;           the disk rows from them: for each purpose in order, for each OS row in order.
+#                          volsize ? ; domains ? ;                    the disk rows from them: for each purpose in order, for each OS row in order.
 #                          runtime ? ; owner ? ; board ? ; }; } ]     With OS rows, `disks` must be empty (no disk outside the rule).
 #   exceptions     = [ { os; purpose; reason; domains ? [ ]; } ]     a required purpose an OS does not have, with the reason; `domains`: domains a
 #                                                                     row lists that no module defines because of it. A stale one is an error.
 #   disks          = [ { purpose; os; hosts = [ <name> ... ];        one row per disk, on every host it lists (the form without OS rows)
 #                        kind ? "volume";                           "volume" (a zvol) | "filesystem" (files: installer media, ...)
-#                        base ? null;                               "v<N>": the version of golden/<os> a clone is made from
-#                        volsize ? null;                            bytes; a clone without one has its golden's
+#                        clone ? false;                             a clone of golden/<os> that follows its current version (no own volsize)
+#                        volsize ? null;                            bytes; a clone has its golden's
 #                        domains ? [ ];                             the hypervisor domains that open the disk (data for the consumer)
 #                        runtime ? false;                           made and destroyed by a tool at run time: not a declared dataset, never backed up
 #                        owner ? null;                              { user; group; mode; } of the zvol's device node (a udev line), or null
@@ -31,14 +32,19 @@
 #                                                                     identity, the TPM model, the UEFI build and the declared variables. Its
 #                                                                     secret half (the TPM state, the guest's own variables) is NOT here: a VM
 #                                                                     secret of the consumer, installed at each cold start (nixvm-uefi-tpm)
-#   update         = { keep ? null; }                              the daily update of the goldens (nixvm-golden: freeze, then update): how many
-#                                                                     dated versions the retention keeps (null: nothing is pruned)
+#   update         = { keep ? null; host ? null; sendAs ? null; }   the daily update of the goldens (nixvm-golden: freeze, then update): how many
+#                                                                     dated versions the retention keeps (null: nothing is pruned); `host`: the ONE
+#                                                                     host the goldens are updated on (null: each host its own); every other host a
+#                                                                     golden row lists RECEIVES it as a replica (packages/nixvm-replica, pulled);
+#                                                                     `sendAs`: the account on `host` the replicas pull as (a `zfs allow ... send`)
 #   backup         = { hosts = [ ]; purposes = [ ]; root = null;    which hosts' purposes are replicated, and the mirror root: <root>/<purpose>/<os>;
 #                      properties = { }; }                          the hull's creation-time properties (the source's encoding: a received filesystem keeps it)
 #
 # VERSIONS: a golden's versions are its snapshots `@v<N>` (hand-cut) and `@YYYY-MM-DD` (the daily FREEZE before that day's update, which then runs on
-# the golden itself and is verified in place; a failure rolls back to the freeze); `version` resolves a row's `base`. Clones run one update behind. The tool (packages/nixvm-golden) is the other
-# half of that rule.
+# the golden itself and is verified in place; a failure rolls back to the freeze). The tool (packages/nixvm-golden) is the other half of that rule.
+# CURRENT: the newest version the update flow ACCEPTED (nixvm-golden accept / current). A clone row follows it: a seat is made again from it at its
+# next cold start, the disk it replaces kept under <root>/kept (packages/nixvm-seat, the units of lib/units.nix); a dev clone is made from it by its
+# tool. No row pins a version: there is no `base`.
 { }:
 let
   inherit (builtins)
@@ -59,7 +65,7 @@ let
   versionRe = "v[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}";
   rowDefaults = {
     kind = "volume";
-    base = null;
+    clone = false;
     volsize = null;
     domains = [ ];
     runtime = false;
@@ -125,6 +131,22 @@ let
       dupes = filter (n: length (filter (m: m == n) onames) > 1) onames;
     in
     (if oses != [ ] && (facts.disks or [ ]) != [ ] then [ "disk rows beside the OS rows: every disk must come from an OS row" ] else [ ])
+    # no version pins: a clone follows its golden's current version (the owner's rule: one golden, every clone of it the same)
+    ++ map (r: "${r.purpose}/${r.os} pins base '${r.base}': there are no base versions, a clone follows its golden's current version (its purpose's `clone`)") (
+      filter (r: (r.base or null) != null) ((facts.disks or [ ]) ++ derived)
+    )
+    ++ map (r: "${r.purpose}/${r.os} is a clone with a volsize of its own: a clone has its golden's") (
+      filter (r: (r.clone or false) && (r.volsize or null) != null) ((facts.disks or [ ]) ++ derived)
+    )
+    ++ map (r: "${r.purpose}/${r.os} is a clone on ${host} without golden/${r.os} there") (
+      filter (r: (r.clone or false) && elem host (r.hosts or [ ]) && !any (g: g.purpose == "golden" && g.os == r.os && elem host (g.hosts or [ ])) ((facts.disks or [ ]) ++ derived)) ((facts.disks or [ ]) ++ derived)
+    )
+    ++ (
+      let
+        u = (facts.update or { }).host or null;
+      in
+      if u != null && !((facts.hosts or { }) ? ${u}) then [ "update.host '${u}' is not in hosts" ] else [ ]
+    )
     ++ map (n: "more than one OS row '${n}'") dupes
     ++ concatMap (
       o:
@@ -162,8 +184,13 @@ let
       boards = (facts.boards or { }) // osBoards facts;
       update = {
         keep = null;
+        host = null;
+        sendAs = null;
       }
-      // (facts.update or { });
+      // setOnly (facts.update or { });
+      # the golden rows of the fleet, for the replica pairing (the update host's dataset of a golden another host receives)
+      goldenRows = filter (r: r.purpose == "golden") ((facts.disks or [ ]) ++ osDisks facts);
+      updateView = let u = (facts.update or { }).host or null; in if u == null || u == host then null else forHost (removeAttrs facts [ "update" ] // { update = { }; }) u;
       disks = map (r: removeAttrs (rowDefaults // r) [ "hosts" ]) (
         filter (r: elem host (r.hosts or [ ])) ((facts.disks or [ ]) ++ osDisks facts)
       );
@@ -233,23 +260,15 @@ let
     in
     rec {
       inherit (v) host pool label boards update errors exceptions;
+      # THE UPDATE HOST: the goldens are updated there only; here they are replicas when it is another host
+      updateHost = if v.update.host == null then v.host else v.update.host;
+      isUpdateHost = updateHost == v.host;
       disks = v.disks;
       root = "/${treeRoot}";
       row = find;
       inherit dataset golden;
       zvol = purpose: os: "/dev/zvol/${dataset purpose os}";
       dir = purpose: "/${treeRoot}/${purpose}";
-      version =
-        purpose: os:
-        let
-          r = find purpose os;
-        in
-        if r.base == null then
-          throw "nixvm layout: ${purpose}/${os} on ${v.host} has no base version"
-        else if match versionRe r.base == null then
-          throw "nixvm layout: ${purpose}/${os} base '${r.base}' is not a version (v<N> or YYYY-MM-DD)"
-        else
-          "${golden os}@${r.base}";
       hostName =
         purpose: os:
         let
@@ -274,8 +293,43 @@ let
         else
           v.boards.${r.board} or (throw "nixvm layout: ${purpose}/${os} names the board '${r.board}', which facts.boards does not have");
 
+      # THE CLONES THAT FOLLOW (purposes with `clone`; a runtime row is its tool's, e.g. a dev clone): made again from the golden's current version at a
+      # cold start, the replaced disk kept under `kept` (packages/nixvm-seat; the units: lib/units.nix)
+      kept = "${treeRoot}/kept";
+      follows = map (r: {
+        inherit (r) purpose os domains owner;
+        disk = dataset r.purpose r.os;
+        golden = golden r.os;
+        inherit kept;
+        service = "nixvm-follow-${r.purpose}-${r.os}";
+      }) (filter (r: r.clone && !r.runtime && isVolume r) v.disks);
+      # THE REPLICAS: the goldens of this host that another host updates (packages/nixvm-replica pulls them from there)
+      replicas =
+        if isUpdateHost then
+          [ ]
+        else
+          map (r: {
+            inherit (r) os;
+            golden = dataset "golden" r.os;
+            remote = "${v.updateView.pool}/${v.updateView.root}/golden/${r.os}";
+            from = updateHost;
+            service = "nixvm-replica-${r.os}";
+          }) (filter (r: r.purpose == "golden") v.disks);
+      # THE SOURCES: on the update host, the goldens other hosts receive, and the account they pull as
+      sources =
+        if !isUpdateHost then
+          [ ]
+        else
+          map (r: {
+            inherit (r) os;
+            golden = dataset "golden" r.os;
+            to = filter (h: h != v.host) r.hosts;
+          }) (filter (r: r.purpose == "golden" && any (h: h != v.host) (r.hosts or [ ])) v.goldenRows);
+      sendAs = v.update.sendAs;
+
       # ZFS dataset declarations (the nixfs catalog shape): the tree root (posix ACLs, case-sensitive names), one filesystem per purpose, every row that
-      # is not made at run time. Volumes are sparse 16K; a golden is readonly (only the daily update opens it, through the golden tool).
+      # is not made at run time, and the hull of the kept disks when a clone follows here. Volumes are sparse 16K; a golden is readonly (only the daily
+      # update opens it, through the golden tool; a replica is received, never opened).
       catalog = {
         ${treeRoot} = {
           properties = {
@@ -299,6 +353,17 @@ let
             else
               { properties = if r.purpose == "inputs" then { recordsize = "1M"; } else { }; };
         }) declared
+      )
+      // (
+        if follows == [ ] then
+          { }
+        else
+          {
+            ${kept} = {
+              note = "the disks a follow replaced, kept until the operator deletes them (nixvm-seat); never backed up";
+              properties.canmount = "off";
+            };
+          }
       );
 
       # BACKUP: one replication source per backed-up purpose (recursive), its mirror <backup.root>/<purpose>; the mirrors are made by the first receive,

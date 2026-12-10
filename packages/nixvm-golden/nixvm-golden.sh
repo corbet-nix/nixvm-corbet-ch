@@ -27,6 +27,19 @@
 #       print the golden's newest VERSION.
 #   nixvm-golden prune --golden G --keep N
 #       RETENTION of the dated versions: keep the newest N and every one a clone uses; a held one stays (zfs refuses). `@v<N>` are never pruned.
+#
+# ACCEPTANCE: a version becomes the golden's CURRENT one only when the update flow accepts it (or a hand-cut `v<N>` is accepted by hand). Clones that
+# follow the golden (seats, dev clones, the replicas on other hosts) use the current version, never the head and never an unaccepted version.
+#   nixvm-golden accept G@V [--publish DIR]
+#       mark the version accepted (the user property nixvm:accepted=on on the snapshot) and publish the event: the file DIR/<G with / as _> holds G@V
+#       (written atomically; the waiters below block on DIR). DIR defaults to /run/nixvm-golden.
+#   nixvm-golden accepted G
+#       the accepted versions of G, oldest first (a replica's transfer chain).
+#   nixvm-golden current G
+#       the newest accepted version of G; REFUSED when there is none.
+#   nixvm-golden wait G HAVE [--publish DIR]
+#       block until G's current version is not HAVE, then print it. Event-driven (inotify on DIR), never a timer: the watch is set up before the first
+#       check, so an acceptance between the two is not missed.
 # `zfs` is the one on PATH (the host's). Exit 1 and a line starting with REFUSED on any refusal.
 set -euo pipefail
 
@@ -42,14 +55,23 @@ newest() { snaps "$1" | tail -n1 | cut -f1; }
 ro() { [ "$(zfs get -H -o value readonly "$1")" = on ]; }
 
 verb=${1:-}; shift || true
-golden=""; day=""; keep=""; goldens=()
+golden=""; day=""; keep=""; goldens=(); have=""; have_set=""; version=""; publish=/run/nixvm-golden
 while [ $# -gt 0 ]; do
   case "$1" in
     --golden) golden=$2; shift 2 ;;
     --date) day=$2; shift 2 ;;
     --keep) keep=$2; shift 2 ;;
+    --publish) publish=$2; shift 2 ;;
     -*) die "unknown argument '$1'" ;;
-    *) if [ "$verb" = base ] && [ -z "$golden" ]; then golden=$1; elif [ "$verb" = closed ]; then goldens+=("$1"); else die "unknown argument '$1'"; fi; shift ;;
+    *)
+      case "$verb" in
+        base | accepted | current) [ -z "$golden" ] || die "unknown argument '$1'"; golden=$1 ;;
+        accept) [ -z "$golden" ] || die "unknown argument '$1'"; [[ "$1" == *@* ]] || die "accept needs GOLDEN@VERSION, not '$1'"; golden=${1%%@*}; version=${1#*@} ;;
+        wait) if [ -z "$golden" ]; then golden=$1; elif [ -z "$have_set" ]; then have=$1; have_set=1; else die "unknown argument '$1'"; fi ;;
+        closed) goldens+=("$1") ;;
+        *) die "unknown argument '$1'" ;;
+      esac
+      shift ;;
   esac
 done
 case "$verb" in
@@ -57,6 +79,13 @@ case "$verb" in
   *) [[ "$golden" =~ $ds_re ]] || die "the golden '$golden' is not a dataset name" ;;
 esac
 case "$verb" in open | close | rollback) [[ "$day" =~ $dated_re ]] || die "--date '$day' is not YYYY-MM-DD" ;; esac
+[ "$verb" != wait ] || [ -n "$have_set" ] || die "wait needs GOLDEN and the version the caller HAS (empty: '')"
+# the accepted versions of $1, oldest first (a version: v<N> or YYYY-MM-DD; accepted: nixvm:accepted=on)
+accepted_versions() {
+  zfs list -H -t snapshot -o name,nixvm:accepted -s createtxg -d 1 "$1" | awk -F'\t' -v re="$version_re" '{ split($1, a, "@") } a[2] ~ re && $2 == "on" { print $1 }'
+}
+current_of() { accepted_versions "$1" | tail -n1; }
+publish_file() { echo "$publish/${golden//\//_}"; }
 # $1 (the head or a snapshot newer than the freeze) holds exactly the freeze G@<date>: no block written since it, none freed (the same referenced bytes)
 same_as_freeze() {
   [ "$(zfs get -H -p -o value "written@$day" "$1")" = 0 ] \
@@ -134,5 +163,49 @@ case "$verb" in
     done
     ;;
 
-  *) die "usage: nixvm-golden open|close|rollback --golden G --date YYYY-MM-DD | closed G... | base G | prune --golden G --keep N" ;;
+  accept)
+    [[ "$version" =~ $version_re ]] || die "'$version' is not a version (v<N> or YYYY-MM-DD): only versions are accepted"
+    exists "$golden@$version" || die "$golden@$version does not exist"
+    zfs set nixvm:accepted=on "$golden@$version"
+    install -d -m 0755 "$publish"
+    f=$(publish_file)
+    printf '%s\n' "$golden@$version" > "$f.new"
+    mv -f "$f.new" "$f"
+    echo "accepted $golden@$version (the current version of $golden is $(current_of "$golden"))"
+    ;;
+
+  accepted)
+    exists "$golden" || die "$golden does not exist"
+    accepted_versions "$golden"
+    ;;
+
+  current)
+    exists "$golden" || die "$golden does not exist"
+    c=$(current_of "$golden")
+    [ -n "$c" ] || die "$golden has no accepted version (nixvm-golden accept G@V)"
+    echo "$c"
+    ;;
+
+  wait)
+    exists "$golden" || die "$golden does not exist"
+    [ -d "$publish" ] || die "no publish directory $publish (made by the first accept on this host)"
+    # the watch first, then the check: an acceptance in between still wakes the loop
+    coproc watch { exec inotifywait -m -e close_write,moved_to --format '%f' "$publish" 2>&1; }
+    # shellcheck disable=SC2154 # watch_PID is set by bash's coproc
+    wpid=$watch_PID
+    exec {wfd}<&"${watch[0]}"
+    trap 'kill "$wpid" 2>/dev/null || true' EXIT
+    up=""
+    while IFS= read -r line <&"$wfd"; do
+      if [ "$line" = "Watches established." ]; then up=1; break; fi
+    done
+    [ -n "$up" ] || die "no watch on $publish (inotifywait)"
+    while :; do
+      c=$(current_of "$golden")
+      if [ "$c" != "$have" ]; then echo "$c"; exit 0; fi
+      IFS= read -r _ <&"$wfd" || die "the watch on $publish ended"
+    done
+    ;;
+
+  *) die "usage: nixvm-golden open|close|rollback --golden G --date YYYY-MM-DD | closed G... | base G | prune --golden G --keep N | accept G@V [--publish DIR] | accepted G | current G | wait G HAVE [--publish DIR]" ;;
 esac

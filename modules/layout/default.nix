@@ -2,14 +2,20 @@
 # layout — the VM tree of a host: `<pool>/<root>/<purpose>/<os>`, declared once as facts, everything else derived (lib/layout.nix).
 #
 # SCOPE. What a host gets when it sets `nixvm.layout.enable`:
-#   - `nixvm.layout.resolved` (read-only): every path and name of the host's VM disks (dataset, zvol device, purpose directory, golden, a row's base
-#     version, `<purpose>.<os>.vm.<label>` names), the ZFS dataset declarations of the tree (`catalog`, the nixfs catalog shape), the backup pairing
+#   - `nixvm.layout.resolved` (read-only): every path and name of the host's VM disks (dataset, zvol device, purpose directory, golden,
+#     `<purpose>.<os>.vm.<label>` names), the ZFS dataset declarations of the tree (`catalog`, the nixfs catalog shape), the backup pairing
 #     (`backupSources`: source -> mirror per backed-up purpose; `backupCatalog`: the mirrors' declarations) and the rows themselves. Consumers (the
 #     hypervisor domains, a clone tool, a dataset plane, a backup plan) read it instead of writing a path again;
 #   - the device-node ownership of every zvol row that names an `owner` (one exact udev line each);
 #   - the golden tool `nixvm-golden` (packages/nixvm-golden: a golden's versions are its snapshots `@v<N>` and `@YYYY-MM-DD`; the daily in-place
 #     update's root steps open (the freeze) / close / rollback, `closed` for the backup plan's pre-snapshot command, `base`, `prune`) in the system
 #     profile, and as `nixvm.layout.package` for a consumer's own units;
+#   - THE CLONES THAT FOLLOW (a purpose with `clone`): one root oneshot `nixvm-follow-<purpose>-<os>` each (packages/nixvm-seat; lib/units.nix) that the
+#     domains' session account (`follow.user`) may start; the domains' start command starts it at a cold start: the disk is made again from the
+#     golden's CURRENT version (the newest accepted one) when it moved on, the replaced disk kept under <root>/kept;
+#   - THE ONE UPDATE HOST (`facts.update.host`): there, `zfs send` of the goldens other hosts receive is delegated to `facts.update.sendAs` and the
+#     acceptance events are published in /run/nixvm-golden; on any other NixOS host that lists a golden, `nixvm-replica-<os>` pulls it from
+#     `replicaFrom` (packages/nixvm-replica);
 #   - a VM's CONFIGURATION beyond its disk (`facts.boards`, a row's `board`): board identity, TPM model, UEFI build and declared variables; with
 #     `firmwareDir` set, `resolved.uefiVars <board>` is the declared variable store (a store path, built by nixvm-uefi-tpm), and the tool
 #     `nixvm-uefi-tpm` (install at a cold start from the declared store and the VM's carried secret, drift, capture) is in the system profile.
@@ -25,6 +31,7 @@ let
   inherit (lib) mkOption mkEnableOption types;
   cfg = config.nixvm.layout;
   layoutLib = import ../../lib/layout.nix { };
+  units = import ../../lib/units.nix { inherit lib; };
 
   hexType = types.strMatching "([0-9a-f]{2})*";
   bootEntryType = types.submodule {
@@ -162,15 +169,15 @@ let
         default = "volume";
         description = "A zvol, or a filesystem (installer media).";
       };
-      base = mkOption {
-        type = types.nullOr (types.strMatching "v[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}");
-        default = null;
-        description = "The version of golden/<os> a clone is made from (v<N> or a daily version YYYY-MM-DD).";
+      clone = mkOption {
+        type = types.bool;
+        default = false;
+        description = "A clone of golden/<os> that follows its current version (the newest accepted one); it has no volsize of its own.";
       };
       volsize = mkOption {
         type = types.nullOr types.ints.positive;
         default = null;
-        description = "Bytes; a clone without one has its golden's.";
+        description = "Bytes; a clone has its golden's.";
       };
       domains = mkOption {
         type = types.listOf types.str;
@@ -200,11 +207,6 @@ let
     options = {
       hosts = mkOption { type = types.nullOr (types.listOf types.str); default = null; description = "The hosts that have this disk (default: the OS row's)."; };
       kind = mkOption { type = types.nullOr (types.enum [ "volume" "filesystem" ]); default = null; description = "A zvol, or a filesystem."; };
-      base = mkOption {
-        type = types.nullOr (types.strMatching "v[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}");
-        default = null;
-        description = "The version of golden/<os> a clone is made from.";
-      };
       volsize = mkOption { type = types.nullOr types.ints.positive; default = null; description = "Bytes; a clone without one has its golden's."; };
       domains = mkOption { type = types.nullOr (types.listOf types.str); default = null; description = "The hypervisor domains that open the disk."; };
       runtime = mkOption { type = types.nullOr types.bool; default = null; description = "Made and destroyed by a tool at run time."; };
@@ -233,6 +235,7 @@ let
       kind = mkOption { type = types.nullOr (types.enum [ "volume" "filesystem" ]); default = null; description = "Default kind of its disks."; };
       runtime = mkOption { type = types.nullOr types.bool; default = null; description = "Default for its disks."; };
       owner = mkOption { type = types.nullOr ownerType; default = null; description = "Default device-node ownership of its disks."; };
+      clone = mkOption { type = types.nullOr types.bool; default = null; description = "Its disks are clones of their OS's golden that follow its current version."; };
     };
   };
   exceptionType = types.submodule {
@@ -302,6 +305,16 @@ let
           default = null;
           description = "How many dated versions the retention keeps (nixvm-golden prune); null: nothing is pruned.";
         };
+        host = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "The ONE host the goldens are updated on; every other host a golden row lists receives it as a replica. null: each host its own.";
+        };
+        sendAs = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "The account on the update host the replicas pull as (it is delegated `zfs send` of the goldens they receive, nothing else).";
+        };
       };
       backup = {
         hosts = mkOption {
@@ -352,6 +365,31 @@ let
     inherit uefiVars;
   };
   boardRows = lib.filter (r: r.board != null) view.disks;
+  # the follow and replica units (lib/units.nix): the host's zfs, fuser, udevadm and ssh
+  toolPath = lib.makeBinPath [
+    config.boot.zfs.package
+    pkgs.psmisc
+    config.systemd.package
+    pkgs.openssh
+    pkgs.coreutils
+  ];
+  tools = {
+    seat = cfg.seatPackage;
+    replica = cfg.replicaPackage;
+  };
+  followUnits = units.follow {
+    inherit pkgs tools;
+    layout = resolved;
+    user = cfg.follow.user;
+    inherit (cfg.follow) saves;
+    path = toolPath;
+  };
+  replicaUnits = units.replica {
+    inherit pkgs tools;
+    layout = resolved;
+    from = cfg.replicaFrom;
+    path = toolPath;
+  };
   rowDomains = lib.unique (lib.concatMap (r: r.domains) view.disks);
   excusedDomains = lib.concatMap (e: e.domains) facts.exceptions;
   undefinedDomains = lib.filter (d: !(lib.elem d cfg.domains) && !(lib.elem d excusedDomains)) rowDomains;
@@ -392,6 +430,36 @@ in
       default = null;
       description = "The hypervisor domains this host's own modules define (each module adds its own). When set, every one must be listed by a row and every row's domain must be defined here or named by an exception: nothing exists that the facts did not declare.";
     };
+    seatPackage = mkOption {
+      type = types.package;
+      default = pkgs.callPackage ../../packages/nixvm-seat { nixvm-golden = cfg.package; };
+      defaultText = lib.literalExpression "nixvm's nixvm-seat";
+      description = "The follow tool of the clones (follow / back / release / kept / status).";
+    };
+    replicaPackage = mkOption {
+      type = types.package;
+      default = pkgs.callPackage ../../packages/nixvm-replica { nixvm-golden = cfg.package; };
+      defaultText = lib.literalExpression "nixvm's nixvm-replica";
+      description = "The replica tool (pull / follow).";
+    };
+    follow = {
+      user = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "The account whose session runs the domains of the clones that follow: it may start their follow units (polkit). Required when a clone follows here.";
+      };
+      saves = mkOption {
+        type = types.attrsOf (types.listOf types.str);
+        default = { };
+        example = { "headless/win" = [ "/home/alice/.config/libvirt/qemu/save/win.save" ]; };
+        description = "Per `<purpose>/<os>`: files whose existence means a saved session of the disk's domain (its follow is refused while one exists).";
+      };
+    };
+    replicaFrom = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "The ssh destination of the update host (this host's ssh configuration resolves it); required when a golden here is a replica.";
+    };
     firmwareDir = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -416,10 +484,6 @@ in
         message = "nixvm.layout: an owner is only for a volume (a zvol's device node)";
       }
       {
-        assertion = lib.all (r: r.base == null || lib.elem "golden/${r.os}" keys) view.disks;
-        message = "nixvm.layout: a row with a base version needs the golden/<os> row on the same host";
-      }
-      {
         assertion = lib.all (r: view.boards ? ${r.board}) boardRows;
         message = "nixvm.layout: a row names a board that facts.boards does not have";
       }
@@ -439,11 +503,32 @@ in
         assertion = !(lib.elem cfg.host facts.backup.hosts) || facts.backup.root != null;
         message = "nixvm.layout: backup.hosts lists ${cfg.host} but backup.root is not set";
       }
+      {
+        assertion = resolved.follows == [ ] || cfg.follow.user != null;
+        message = "nixvm.layout: clones follow on ${cfg.host} (${lib.concatMapStringsSep ", " (f: f.disk) resolved.follows}): set nixvm.layout.follow.user";
+      }
+      {
+        assertion = resolved.replicas == [ ] || cfg.replicaFrom != null;
+        message = "nixvm.layout: ${cfg.host} receives goldens from ${resolved.updateHost}: set nixvm.layout.replicaFrom";
+      }
+    ];
+    systemd.services =
+      followUnits.services
+      // lib.optionalAttrs (resolved.replicas != [ ]) replicaUnits.services
+      // units.send { inherit pkgs; layout = resolved; path = toolPath; };
+    security.polkit.extraConfig = lib.mkIf (resolved.follows != [ ]) followUnits.polkit;
+    systemd.tmpfiles.rules = lib.optional (resolved.isUpdateHost && resolved.sources != [ ]) "d /run/nixvm-golden 0755 root root -";
+    networking.networkmanager.dispatcherScripts = lib.mkIf (resolved.replicas != [ ] && config.networking.networkmanager.enable) [
+      { source = pkgs.writeText "nixvm-replica-dispatcher" replicaUnits.dispatcher; }
     ];
     services.udev.extraRules = lib.mkIf (resolved.udevRules != "") ''
       # the VM disks' device nodes (nixvm.layout: the rows that name an owner)
       ${resolved.udevRules}
     '';
-    environment.systemPackages = [ cfg.package ] ++ lib.optional (view.boards != { }) cfg.uefiPackage;
+    environment.systemPackages =
+      [ cfg.package ]
+      ++ lib.optional (view.boards != { }) cfg.uefiPackage
+      ++ lib.optional (resolved.follows != [ ]) cfg.seatPackage
+      ++ lib.optional (resolved.replicas != [ ]) cfg.replicaPackage;
   };
 }

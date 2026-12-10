@@ -50,13 +50,16 @@ evaluation time:
 | `systemManagerModules.vm-host` | the system-manager delivery of the hypervisor stance (`modules/vm-host/arch.nix`) |
 | `systemManagerModules.default` | the same module as `vm-host` |
 | `packages.<system>.cwld` | the `cwld` runtime, built from the locked `cwld-src` input |
-| `packages.<system>.nixvm-golden` | the golden-image version tool (the daily update, freeze then update: `open`, `close`, `rollback`, `closed`; `base`, `prune`) |
+| `packages.<system>.nixvm-golden` | the golden-image version tool (the daily update, freeze then update: `open`, `close`, `rollback`, `closed`; `base`, `prune`; acceptance: `accept`, `accepted`, `current`, `wait`) |
+| `packages.<system>.nixvm-seat` | a disk that follows its golden's current version (`follow`, `back`, `release`, `kept`, `status`); the replaced disk is kept, never destroyed |
+| `packages.<system>.nixvm-replica` | a golden received from its update host: the accepted versions, pulled incrementally, never forced (`pull`, `follow`) |
 | `packages.<system>.nixvm-uefi-tpm` | a VM's UEFI store and TPM state as configuration (`render`, `install`, `drift`, `capture`; `.vars` builds a declared store) |
 | `lib.mkDomainXML` | the pure domain-XML renderer used by `guests` |
 | `lib.toolchain` | the package and architecture catalogue (`lib/toolchain.nix`) |
 | `lib.resolve` | the pure channel resolution (`lib/resolve.nix`) |
 | `lib.layout` | the pure VM-tree derivation (`lib/layout.nix`) |
-| `checks.<system>.*` | the evaluation checks and the `golden-tool` run; see below |
+| `lib.units` | the follow, replica and send units of a resolved layout as plain `systemd.services` sets, for NixOS or system-manager (`lib/units.nix`) |
+| `checks.<system>.*` | the evaluation checks and the `golden-tool`, `seat-tool` and `replica-tool` runs; see below |
 | `formatter.<system>` | `nixfmt-rfc-style` |
 
 ## Options
@@ -120,8 +123,8 @@ evaluation time:
 | `nixvm.layout.facts.disks.*.os` | `strMatching [a-z][a-z0-9-]*` | required | What boots from the disk (`win`, `mac`, `bsd`, `lnx`, ...). |
 | `nixvm.layout.facts.disks.*.hosts` | `listOf str` | required | The hosts that have this disk. |
 | `nixvm.layout.facts.disks.*.kind` | enum: `volume`, `filesystem` | `"volume"` | A zvol, or a filesystem such as installer media. |
-| `nixvm.layout.facts.disks.*.base` | `nullOr strMatching v[0-9]+` | `null` | Version of `golden/<os>` a clone row is made from. |
-| `nixvm.layout.facts.disks.*.volsize` | `nullOr positive int` | `null` | Size in bytes; a clone without one takes its golden's size. |
+| `nixvm.layout.facts.disks.*.clone` | `bool` | `false` | A clone of `golden/<os>` that follows its current version (the newest accepted one); no row pins a version. |
+| `nixvm.layout.facts.disks.*.volsize` | `nullOr positive int` | `null` | Size in bytes; a clone has its golden's size (a volsize on a clone is refused). |
 | `nixvm.layout.facts.disks.*.domains` | `listOf str` | `[ ]` | Hypervisor domains that open the disk, as data for consumers. |
 | `nixvm.layout.facts.disks.*.runtime` | `bool` | `false` | Made and destroyed at run time: not declared as a dataset and never backed up. |
 | `nixvm.layout.facts.disks.*.owner` | `nullOr submodule` | `null` | Device-node ownership of the zvol, rendered as a udev line. |
@@ -131,6 +134,11 @@ evaluation time:
 | `nixvm.layout.facts.disks.*.board` | `nullOr str` | `null` | The VM configuration (`facts.boards`) the disk's domains boot with. |
 | `nixvm.layout.facts.boards` | `attrsOf submodule` | `{ }` | VM configurations: `uuid`, `smbios`, `cards`, `diskSerial`, `tpm.{model,version}`, `uefi.{code,varsTemplate,secureBoot,enrolledKeys,boot,bootOrder,carriedVendors}`. |
 | `nixvm.layout.facts.update.keep` | `nullOr positive int` | `null` | Dated versions the retention keeps; `null`: nothing is pruned. |
+| `nixvm.layout.facts.update.host` | `nullOr str` | `null` | The one host the goldens are updated on; every other host a golden row lists receives it as a replica. `null`: each host its own. |
+| `nixvm.layout.facts.update.sendAs` | `nullOr str` | `null` | The account on the update host the replicas pull as (delegated `zfs send` of those goldens only). |
+| `nixvm.layout.follow.user` | `nullOr str` | `null` | The account whose session runs the following clones' domains; it may start their follow units. Required when a clone follows on the host. |
+| `nixvm.layout.follow.saves` | `attrsOf (listOf str)` | `{ }` | Per `<purpose>/<os>`: files whose existence means a saved session of the disk's domain; the follow is refused while one exists. |
+| `nixvm.layout.replicaFrom` | `nullOr str` | `null` | The ssh destination of the update host; required on a host that receives a golden. |
 | `nixvm.layout.facts.backup` | `submodule` | see child options | The fleet's backup pairing. |
 | `nixvm.layout.facts.backup.hosts` | `listOf str` | `[ ]` | Hosts whose purposes below are replicated. |
 | `nixvm.layout.facts.backup.purposes` | `listOf str` | `[ ]` | Purposes that are replicated. |
@@ -344,6 +352,8 @@ each build system it contains:
 | `eval-tests` | the evaluation suite for that same target platform |
 | `eval-tests-<other-system>` | the same suite evaluated for the other target platform, so one runner proves both |
 | `golden-tool` | a real run of `nixvm-golden` against a simulated ZFS pool |
+| `seat-tool` | a real run of `nixvm-seat` against a simulated ZFS pool |
+| `replica-tool` | a real run of `nixvm-replica` against two simulated ZFS pools |
 | `uefi-tpm-tool` | a real run of `nixvm-uefi-tpm` against nixpkgs' edk2 variable store |
 
 The `eval-tests` marker derivation fails if any check in the suite fails. The suite
@@ -386,14 +396,23 @@ groups are:
 - **Layout** — paths are `<pool>/<root>/<purpose>/<os>`, names carry the host label, a
   host sees only its rows, the catalog omits runtime rows and marks goldens read-only,
   backup sources and mirrors are paired, udev lines are emitted per owned zvol, the
-  pure library agrees with the module, and duplicate rows, an owner on a filesystem,
-  or a base without its golden are refused.
+  pure library agrees with the module, the clones that follow, the replicas and the
+  update host's sources are derived with their units and polkit rule, and duplicate rows,
+  an owner on a filesystem, a clone without its golden or with a volsize, a base pin and
+  an unknown update host are refused.
 
 `golden-tool` runs `checks/golden/golden-test.py` against the built
 `packages.<system>.nixvm-golden` binary with a stub `zfs` that models datasets,
 snapshots, clones, holds, `readonly` and OpenZFS's rollback rule. It covers the daily
 update's passing and failing day, the rollback of a run that died, the refusals that
-change nothing, `closed` (the backup guard), `base` and `prune` retention.
+change nothing, `closed` (the backup guard), `base` and `prune` retention, and the
+acceptance verbs (`accept` publishes the event, `current` ignores unaccepted versions,
+`wait` blocks until an acceptance wakes it). `seat-tool` covers a follow that keeps the
+replaced disk with its snapshots, the refusals (an open device, a saved session, a disk
+of another golden, no accepted version), a failed swap that is put back, `back` with
+its hold and `release`; the tool never destroys. `replica-tool` covers a replica that
+receives only the accepted versions after its newest one, a full first receive, and the
+refusals of a diverged, foreign, open or unaccepted state; it never receives with `-F`.
 `uefi-tpm-tool` runs `checks/uefi/uefi-test.py`: a declared store built from nixpkgs'
 OVMF, install from a carried secret, drift after a guest change, the refusal, `capture`.
 

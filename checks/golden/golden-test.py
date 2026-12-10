@@ -27,7 +27,10 @@ m = json.load(open(st))
 ds, log = m["ds"], m["log"]
 a = sys.argv[1:]
 def save():
-    json.dump(m, open(st, "w"))
+    # atomically: a waiter's `zfs list` may read while another call writes
+    with open(st + ".tmp", "w") as f:
+        json.dump(m, f)
+    os.replace(st + ".tmp", st)
 def split(n):
     d, _, s = n.partition("@")
     return d, s
@@ -49,7 +52,7 @@ if v == "list":
         d = ds.get(tgt)
         if d is None: die("no dataset")
         cols = a[a.index("-o") + 1].split(",")
-        rows = ["\t".join({"name": f"{tgt}@{x['n']}", "createtxg": str(x["txg"])}[c] for c in cols) for x in sorted(d["snaps"], key=lambda x: x["txg"])]
+        rows = ["\t".join({"name": f"{tgt}@{x['n']}", "createtxg": str(x["txg"]), "nixvm:accepted": x.get("accepted", "-")}[c] for c in cols) for x in sorted(d["snaps"], key=lambda x: x["txg"])]
         if rows: print("\n".join(rows))
         sys.exit(0)
     ok = snap(tgt) is not None if "@" in tgt else tgt in ds
@@ -76,7 +79,13 @@ if v == "get":
         print(written(d, x)); sys.exit(0)
     print({"readonly": d["ro"], "origin": d.get("origin") or "-", "referenced": str(d.get("ref", 1000))}[prop]); sys.exit(0)
 if v == "set":
-    k, val = a[1].split("="); d = ds[a[2]]
+    k, val = a[1].split("=")
+    if "@" in a[2]:
+        x = snap(a[2])
+        if x is None: die("no snapshot")
+        if k != "nixvm:accepted": die("stub: only nixvm:accepted is set on a snapshot")
+        x["accepted"] = val; save(); sys.exit(0)
+    d = ds[a[2]]
     if k == "readonly": d["ro"] = val
     save(); sys.exit(0)
 if v == "snapshot":
@@ -252,6 +261,53 @@ p, m = run(m, "prune", "--golden", g, "--keep", "2")
 check(p.returncode == 0, f"prune: {p.stderr}")
 check(snaps(m, g) == ["v2", "v5", "2030-12-08-170017", "2030-12-01", "2030-12-03", "2030-12-04"], f"prune: newest 2, the used one, no v<N> touched ({snaps(m, g)})")
 refused(pool()[1], ["prune", "--golden", g], "prune without the owner's number", "positive number")
+
+# 6. ACCEPTANCE: accept marks a version and publishes the event; current is the newest accepted version; wait blocks until it moves
+pub = os.path.join(tmp, "publish")
+g, m = pool()
+refused(m, ["current", g], "current without an accepted version", "no accepted version")
+p, m = run(m, "accept", f"{g}@v5", "--publish", pub)
+check(p.returncode == 0, f"accept v5: {p.stderr}")
+check(open(os.path.join(pub, "p_vm_golden_win")).read() == f"{g}@v5\n", "accept: the event file names the accepted version")
+p, _ = run(m, "current", g)
+check(p.returncode == 0 and p.stdout.strip() == f"{g}@v5", f"current: v5 ({p.stdout.strip()} {p.stderr.strip()})")
+refused(m, ["accept", f"{g}@2030-12-08-170017", "--publish", pub], "accept a backup snapshot", "not a version")
+refused(m, ["accept", f"{g}@v9", "--publish", pub], "accept a version that does not exist", "does not exist")
+refused(m, ["accept", g, "--publish", pub], "accept without a version", "GOLDEN@VERSION")
+m["txg"] += 1; m["ds"][g]["snaps"].append({"n": D, "txg": m["txg"], "content": "updated"})
+p, _ = run(m, "current", g)
+check(p.stdout.strip() == f"{g}@v5", f"current: an unaccepted newer version is not current ({p.stdout.strip()})")
+p, m = run(m, "accept", f"{g}@{D}", "--publish", pub)
+p, _ = run(m, "accepted", g)
+check(p.stdout.split() == [f"{g}@v5", f"{g}@{D}"], f"accepted: oldest first, versions only ({p.stdout.split()})")
+p, _ = run(m, "current", g)
+check(p.stdout.strip() == f"{g}@{D}", f"current after the second accept ({p.stdout.strip()})")
+# wait: returns at once when the caller is behind
+p, _ = run(m, "wait", g, f"{g}@v5", "--publish", pub)
+check(p.returncode == 0 and p.stdout.strip() == f"{g}@{D}", f"wait: a caller behind gets the current version at once ({p.stdout.strip()} {p.stderr.strip()})")
+refused(m, ["wait", g, f"{g}@v5", "--publish", os.path.join(tmp, "nowhere")], "wait without a publish directory", "no publish directory")
+# wait: blocks while the caller has the current version, and wakes on the next acceptance (no timer: the event file)
+import time
+with open(st_path, "w") as f:
+    json.dump(m, f)
+env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "ZSTATE": st_path}
+w = subprocess.Popen([TOOL, "wait", g, f"{g}@{D}", "--publish", pub], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+time.sleep(1.0)
+check(w.poll() is None, "wait: blocks while the caller has the current version")
+with open(st_path) as f:
+    m = json.load(f)
+m["txg"] += 1; m["ds"][g]["snaps"].append({"n": "v6", "txg": m["txg"], "content": "v6"})
+with open(st_path + ".tmp", "w") as f:
+    json.dump(m, f)
+os.replace(st_path + ".tmp", st_path)
+a = subprocess.run([TOOL, "accept", f"{g}@v6", "--publish", pub], capture_output=True, text=True, env=env)
+check(a.returncode == 0, f"accept v6 while a waiter blocks: {a.stderr}")
+try:
+    out, err = w.communicate(timeout=20)
+    check(w.returncode == 0 and out.strip() == f"{g}@v6", f"wait: woken by the acceptance ({out.strip()} {err.strip()})")
+except subprocess.TimeoutExpired:
+    w.kill()
+    check(False, "wait: not woken by the acceptance within 20 s")
 
 print("golden tool:", "FAIL" if fail else "all checks pass")
 sys.exit(fail)

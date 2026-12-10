@@ -42,7 +42,7 @@ let
           "big"
           "lap"
         ];
-        base = "v5";
+        clone = true;
         owner = {
           user = "alice";
           group = "disk";
@@ -52,7 +52,7 @@ let
         purpose = "dev-0";
         os = "mac";
         hosts = [ "big" ];
-        base = "v6";
+        clone = true;
         runtime = true;
         owner = {
           user = "root";
@@ -86,6 +86,16 @@ let
       root = "cold/backups/big/vm";
       properties.casesensitivity = "sensitive";
     };
+    # the goldens are updated on big only; lap receives golden/win from there, pulled as alice
+    update = {
+      host = "big";
+      sendAs = "alice";
+    };
+  };
+  # what every evaluation of this fleet sets beside the facts: the seats' session account and the update host's ssh destination
+  common = {
+    follow.user = "alice";
+    replicaFrom = "big";
   };
   on =
     host:
@@ -95,7 +105,7 @@ let
         nixvm.layout = {
           enable = true;
           inherit host facts;
-        };
+        } // common;
       }
     ];
   big = (on "big").nixvm.layout.resolved;
@@ -114,7 +124,7 @@ let
   ) "lap";
   # a VM configuration (facts.boards) and the daily update's facts
   boardFacts = facts // {
-    disks = map (r: if r.purpose == "headless" && r.os == "win" then r // { board = "win"; base = "2030-12-10"; } else r) facts.disks;
+    disks = map (r: if r.purpose == "headless" && r.os == "win" then r // { board = "win"; } else r) facts.disks;
     boards.win = {
       uuid = "00000000-0000-4000-8000-000000000001";
       smbios.system.product = "Example";
@@ -139,7 +149,7 @@ let
         carriedVendors = [ "11111111-2222-4333-8444-555555555555" ];
       };
     };
-    update.keep = 3;
+    update = facts.update // { keep = 3; };
   };
   withFacts = f: extra: [
     layoutModule
@@ -148,7 +158,7 @@ let
         enable = true;
         host = "big";
         facts = f;
-      } // extra;
+      } // common // extra;
     }
   ];
   boarded = evalNixos (withFacts boardFacts { firmwareDir = "/firmware"; });
@@ -161,8 +171,8 @@ let
   osFacts = removeAttrs facts [ "disks" ] // {
     purposes = [
       { purpose = "golden"; required = true; }
-      { purpose = "headless"; required = true; }
-      { purpose = "dev-0"; required = true; runtime = true; owner = kvm; }
+      { purpose = "headless"; required = true; clone = true; }
+      { purpose = "dev-0"; required = true; runtime = true; owner = kvm; clone = true; }
       { purpose = "cache"; owner = kvm; }
       { purpose = "inputs"; kind = "filesystem"; }
     ];
@@ -172,7 +182,7 @@ let
         hosts = [ "big" ];
         disks = {
           golden = { hosts = [ "big" "lap" ]; volsize = 4096 * 1024; };
-          headless = { hosts = [ "big" "lap" ]; base = "v5"; owner = { user = "alice"; group = "disk"; }; };
+          headless = { hosts = [ "big" "lap" ]; owner = { user = "alice"; group = "disk"; }; };
         };
       }
       {
@@ -180,7 +190,7 @@ let
         hosts = [ "big" ];
         disks = {
           golden.volsize = 8192 * 1024;
-          dev-0.base = "v6";
+          dev-0 = { };
           cache.volsize = 64 * 1024;
           inputs = { };
         };
@@ -200,7 +210,7 @@ let
           enable = true;
           inherit host;
           facts = f;
-        } // extra;
+        } // common // extra;
       }
     ];
   osBig = (onOs osFacts "big" { }).nixvm.layout.resolved;
@@ -212,7 +222,7 @@ let
         enable = true;
         host = "big";
         facts = f;
-      } // extra;
+      } // common // extra;
     }
   ];
   # an OS row that carries its VM configuration directly: every disk of that OS boots with it
@@ -230,7 +240,7 @@ let
         facts = facts // {
           inherit disks;
         };
-      };
+      } // common;
     }
   ];
 in
@@ -240,9 +250,63 @@ in
     && big.zvol "headless" "win" == "/dev/zvol/tank/vm/headless/win"
     && big.dir "inputs" == "/tank/vm/inputs"
   ) "${big.dataset "dev-0" "mac"} ${big.zvol "headless" "win"} ${big.dir "inputs"}")
-  (check "layout/version-is-the-rows-base-on-its-golden" (
-    big.version "dev-0" "mac" == "tank/vm/golden/mac@v6"
-  ) (big.version "dev-0" "mac"))
+  (check "layout/the-clones-that-follow-are-the-clone-rows-not-made-at-run-time" (
+    big.follows == [
+      {
+        purpose = "headless";
+        os = "win";
+        disk = "tank/vm/headless/win";
+        golden = "tank/vm/golden/win";
+        kept = "tank/vm/kept";
+        service = "nixvm-follow-headless-win";
+        domains = [ ];
+        owner = { user = "alice"; group = "disk"; mode = "0660"; };
+      }
+    ]
+    && map (f: f.disk) lap.follows == [ "tank/vm/headless/win" ]
+  ) (builtins.toJSON big.follows))
+  (check "layout/a-golden-another-host-updates-is-a-replica-pulled-from-there" (
+    lap.replicas == [
+      {
+        os = "win";
+        golden = "tank/vm/golden/win";
+        remote = "tank/vm/golden/win";
+        from = "big";
+        service = "nixvm-replica-win";
+      }
+    ]
+    && big.replicas == [ ]
+    && !lap.isUpdateHost
+    && big.isUpdateHost
+  ) (builtins.toJSON lap.replicas))
+  (check "layout/the-update-host-delegates-send-of-the-goldens-others-receive" (
+    big.sources == [ { os = "win"; golden = "tank/vm/golden/win"; to = [ "lap" ]; } ]
+    && big.sendAs == "alice"
+    && lap.sources == [ ]
+  ) (builtins.toJSON big.sources))
+  (check "layout/the-units-follow-replica-send-and-their-rights" (
+    let
+      b = on "big";
+      l = on "lap";
+    in
+    b.systemd.services ? nixvm-follow-headless-win
+    && b.systemd.services ? nixvm-golden-send-allow
+    && !(b.systemd.services ? nixvm-replica-win)
+    && lib.hasInfix "nixvm-follow-headless-win.service" b.security.polkit.extraConfig
+    && lib.hasInfix ''"alice"'' b.security.polkit.extraConfig
+    && lib.elem "d /run/nixvm-golden 0755 root root -" b.systemd.tmpfiles.rules
+    && l.systemd.services ? nixvm-replica-win
+    && l.systemd.services ? nixvm-follow-headless-win
+    && !(l.systemd.services ? nixvm-golden-send-allow)
+  ) "")
+  (check "layout/a-clone-that-follows-needs-the-session-account" (buildFails [
+    layoutModule
+    { nixvm.layout = { enable = true; host = "big"; inherit facts; replicaFrom = "big"; }; }
+  ]) "")
+  (check "layout/a-replica-needs-the-update-hosts-destination" (buildFails [
+    layoutModule
+    { nixvm.layout = { enable = true; host = "lap"; inherit facts; follow.user = "alice"; }; }
+  ]) "")
   (check "layout/names-carry-the-host-label" (
     lap.hostName "headless" "win" == "headless.win.vm.laptop"
     && big.serviceName "dev-0" "mac" == "dev-0-mac-vm-big"
@@ -266,7 +330,9 @@ in
       "tank/vm/headless/win"
       "tank/vm/inputs"
       "tank/vm/inputs/mac"
+      "tank/vm/kept"
     ]
+    && big.catalog."tank/vm/kept".properties.canmount == "off"
   ) (toString (lib.attrNames big.catalog)))
   (check "layout/a-golden-is-a-readonly-volume-a-clone-takes-its-goldens-size" (
     big.catalog."tank/vm/golden/win".properties.readonly == "on"
@@ -332,7 +398,7 @@ in
       ]
     )
   )) "")
-  (check "layout/a-base-without-its-golden-is-refused" (buildFails (
+  (check "layout/a-clone-without-its-golden-is-refused" (buildFails (
     withDisks (
       facts.disks
       ++ [
@@ -340,20 +406,30 @@ in
           purpose = "dev-0";
           os = "bsd";
           hosts = [ "big" ];
-          base = "v1";
+          clone = true;
         }
       ]
     )
   )) "")
+  (check "layout/a-clone-with-a-volsize-of-its-own-is-refused" (buildFails (
+    withDisks (map (r: if r.purpose == "headless" then r // { volsize = 1024; } else r) facts.disks)
+  )) "")
+  (check "layout/a-base-pin-is-refused-by-the-module-and-the-pure-library" (
+    buildFails (withDisks (map (r: if r.purpose == "headless" then r // { base = "v5"; } else r) facts.disks))
+    && (pure.layout (facts // { disks = map (r: if r.purpose == "headless" then r // { base = "v5"; } else r) facts.disks; }) "big").errors != [ ]
+  ) "")
+  (check "layout/an-update-host-outside-the-hosts-is-refused" (buildFails (
+    withFacts (facts // { update = facts.update // { host = "nowhere"; }; }) { }
+  )) "")
   (check "layout/off-by-default-adds-no-udev-line" (
     !(lib.hasInfix "zvol/tank" (evalNixos [ layoutModule ]).services.udev.extraRules)
   ) "")
-  (check "layout/a-row-resolves-its-board-and-a-dated-base" (
+  (check "layout/a-row-resolves-its-board" (
     (bb.board "headless" "win").uuid == "00000000-0000-4000-8000-000000000001"
     && bb.board "golden" "win" == null
-    && bb.version "headless" "win" == "tank/vm/golden/win@2030-12-10"
     && bb.update.keep == 3
-  ) (bb.version "headless" "win"))
+    && bb.update.host == "big"
+  ) (builtins.toJSON bb.update))
   (check "layout/the-declared-store-is-a-build-from-the-firmware-dir" (
     lib.isDerivation (bb.uefiVars "win")
   ) "")
