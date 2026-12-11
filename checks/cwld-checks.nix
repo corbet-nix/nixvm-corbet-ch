@@ -85,6 +85,7 @@ let
           class = "desktop";
         };
         barLimits = [ { bar = 0; mib = 1024; } ];
+        hardStop = true;
       };
       ladder = {
         enable = true;
@@ -187,7 +188,7 @@ in
       && lib.elem "cdct.socket" followUnit.wants)
     "unit: ${builtins.toJSON followUnit.serviceConfig}")
   (check "cwld/follow-without-a-ladder-or-limits-renders-neither"
-    (!(hostJson ? ladder) && !((lib.head hostJson.instances) ? bar_limits))
+    (!(hostJson ? ladder) && !((lib.head hostJson.instances) ? bar_limits) && !((lib.head hostJson.instances) ? hard_stop))
     "host.json: ${following.environment.etc."cwld/host.json".text}")
   (check "cwld/the-ladder-broker-puts-curl-on-the-follow-path"
     (lib.any (p: lib.hasInfix "curl" (toString p)) laddered.systemd.services.cwld-follow.path
@@ -195,6 +196,7 @@ in
     "path: ${toString laddered.systemd.services.cwld-follow.path}")
   (check "cwld/follow-renders-bar-limits-and-the-ladder"
     ((lib.head ladderJson.instances).bar_limits == [ { bar = 0; mib = 1024; } ]
+      && (lib.head ladderJson.instances).hard_stop
       && ladderJson.ladder == {
         node = "example-node";
         broker = { service = "llm/example-broker"; port = 8080; };

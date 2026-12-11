@@ -238,7 +238,9 @@ in
           Deployment data the instance specs do not carry, rendered as the `render` section of the host
           file (cwld's `RenderConfig`: machine, emulator, loader, nvram_template, nvram, opencore_iso,
           apple_smc_osk_file, cpu_model, mmio64_mib, console_socket, emulated_display,
-          hard_limit_extra_mib). Empty: the library defaults. Used by `cwld follow` and `cwld reconcile`.
+          hard_limit_extra_mib, device_roms: a list of `{ address = "dddd:bb:ss.f"; file = "/absolute/path"; }`,
+          the option ROM a passed-through function presents). Empty: the library defaults. Used by `cwld follow`
+          and `cwld reconcile`.
         '';
       };
 
@@ -338,6 +340,16 @@ in
                 description = ''
                   BARs of the card's GPU function shrunk before the passthrough bind, for a guest that
                   cannot use the full ReBAR window (macOS); the host driver grows them back on the return.
+                '';
+              };
+              hardStop = mkOption {
+                type = types.bool;
+                default = false;
+                description = ''
+                  When the clean stop has not ended the guest within its class's stop timeout (a guest
+                  hung in its own shutdown, or one that never came up far enough to answer the stop),
+                  destroy the domain and go on with the plan, so a passed-through card returns to the
+                  host. Off: a stop timeout ends the plan and a human decides.
                 '';
               };
             };
@@ -544,6 +556,7 @@ in
             { spec = i.spec // { inherit id; }; }
             // lib.optionalAttrs (i.cleanStop != null) { clean_stop = i.cleanStop; }
             // lib.optionalAttrs (i.barLimits != [ ]) { bar_limits = map (l: { inherit (l) bar mib; }) i.barLimits; }
+            // lib.optionalAttrs i.hardStop { hard_stop = true; }
           ) f.instances;
         }
         // lib.optionalAttrs (f.render != { }) { inherit (f) render; }
