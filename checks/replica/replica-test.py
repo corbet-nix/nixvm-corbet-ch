@@ -169,7 +169,7 @@ def accepted(m):
     return [x["n"] for x in sorted(m["ds"][G]["snaps"], key=lambda x: x["txg"]) if x.get("props", {}).get("nixvm:accepted") == "on"]
 
 
-pull = ["pull", "--from", "srv", "--golden", G]
+pull = ["pull", "--from", "big", "--golden", G]
 
 # 1. the replica stopped at v5: it receives the accepted versions after it, only those, and accepts them (and v5, which the source accepted)
 p, loc, rem = run(replica(), source(), *pull)
@@ -211,7 +211,7 @@ refused(replica(), s, "a source without accepted versions", "no accepted version
 
 # 5. follow: pulls, then blocks on the source's next acceptance; when that wait ends without one (here: the source's wait fails, as a dropped connection
 # does) it ends with 0 and nothing else runs (the next network event starts it again)
-p, loc, rem = run(replica(), source(), "follow", "--from", "srv", "--golden", G)
+p, loc, rem = run(replica(), source(), "follow", "--from", "big", "--golden", G)
 check(p.returncode == 0 and names(loc) == ["v4", "v5", "2030-12-10"] and "ended" in p.stdout, f"follow: one pull, then it ends with the connection ({p.stdout.strip()} {p.stderr.strip()})")
 
 print("replica tool:", "FAIL" if fail else "all checks pass")
