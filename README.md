@@ -23,7 +23,6 @@ The flake takes these inputs:
 |---|---|---|
 | `nixpkgs` | flake input (`nixos-unstable`) | the package set for both planes |
 | `nixhost` | family flake input | only `lib.probeFact`, the shared defensive-read helper used by `modules/guests` |
-| `cwld-src` | non-flake source input | built as `packages.<system>.cwld` from its committed `Cargo.lock` |
 
 No sibling `nix*` repository lists `nixvm` as a flake input, and `nixvm` imports no
 sibling module. Composition with the family happens through option namespaces at
@@ -49,7 +48,7 @@ evaluation time:
 | `nixosModules.default` | `vm-host` and `guests` together |
 | `systemManagerModules.vm-host` | the system-manager delivery of the hypervisor stance (`modules/vm-host/arch.nix`) |
 | `systemManagerModules.default` | the same module as `vm-host` |
-| `packages.<system>.cwld` | the `cwld` runtime, built from the locked `cwld-src` input |
+| `packages.<system>.cwld` | the `cwld` runtime with the Linux host drivers: the released build of the cwld repository, fetched by version and checksum |
 | `packages.<system>.nixvm-golden` | the golden-image version tool (the daily update, freeze then update: `open`, `close`, `rollback`, `closed`; `base`, `prune`; acceptance: `accept`, `accepted`, `current`, `wait`) |
 | `packages.<system>.nixvm-seat` | a disk that follows its golden's current version (`follow`, `back`, `release`, `kept`, `status`); the replaced disk is kept, never destroyed |
 | `packages.<system>.nixvm-replica` | a golden received from its update host: the accepted versions, pulled incrementally, never forced (`pull`, `follow`) |

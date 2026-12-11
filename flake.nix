@@ -21,20 +21,11 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  # The workload runtime's source, locked here and only here: packages.<system>.cwld builds exactly
-  # this revision from its committed Cargo.lock. Not a flake (the crate has none); it moves with
-  # `nix flake update cwld-src`.
-  inputs.cwld-src = {
-    url = "git+https://git.corbet.ch/corbet-infra/cwld.git";
-    flake = false;
-  };
-
   outputs =
     {
       self,
       nixpkgs,
       nixhost,
-      cwld-src,
     }:
     let
       lib = nixpkgs.lib;
@@ -75,7 +66,7 @@
       nixosModules.layout = ./modules/layout;
 
       packages = forAllSystems (system: {
-        cwld = nixpkgs.legacyPackages.${system}.callPackage ./packages/cwld.nix { src = cwld-src; };
+        cwld = nixpkgs.legacyPackages.${system}.callPackage ./packages/cwld.nix { };
         # a golden VM image's versions: freeze, then update (open = the freeze / close / rollback; closed = the backup plan's guard), base, prune
         nixvm-golden = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-golden { };
         # a disk that follows its golden's current version: made again at a cold start when the golden moved on, the replaced disk kept (follow / back)
