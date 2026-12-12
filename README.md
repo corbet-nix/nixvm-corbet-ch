@@ -48,7 +48,7 @@ evaluation time:
 | `nixosModules.default` | `vm-host` and `guests` together |
 | `systemManagerModules.vm-host` | the system-manager delivery of the hypervisor stance (`modules/vm-host/arch.nix`) |
 | `systemManagerModules.default` | the same module as `vm-host` |
-| `packages.<system>.cwld` | the `cwld` runtime with the Linux host drivers: the released build of the cwld repository, fetched by version and checksum |
+| `packages.x86_64-linux.cwld` | the `cwld` runtime with the Linux host drivers: the released build of the cwld repository, fetched by version and checksum |
 | `packages.<system>.nixvm-golden` | the golden-image version tool (the daily update, freeze then update: `open`, `close`, `rollback`, `closed`; `base`, `prune`; acceptance: `accept`, `accepted`, `current`, `wait`) |
 | `packages.<system>.nixvm-seat` | a disk that follows its golden's current version (`follow`, `back`, `release`, `kept`, `status`); the replaced disk is kept, never destroyed |
 | `packages.<system>.nixvm-replica` | a golden received from its update host: the accepted versions, pulled incrementally, never forced (`pull`, `follow`) |

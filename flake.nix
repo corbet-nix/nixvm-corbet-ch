@@ -65,8 +65,10 @@
       # owner derived (`nixvm.layout.resolved`), plus the golden tool. Off until a host sets `nixvm.layout.enable`; see modules/layout/README.md.
       nixosModules.layout = ./modules/layout;
 
-      packages = forAllSystems (system: {
+      packages = forAllSystems (system: lib.optionalAttrs (system == "x86_64-linux") {
+        # released for x86_64 Linux only (packages/cwld.nix fetches that binary): no other system exports it
         cwld = nixpkgs.legacyPackages.${system}.callPackage ./packages/cwld.nix { };
+      } // {
         # a golden VM image's versions: freeze, then update (open = the freeze / close / rollback; closed = the backup plan's guard), base, prune
         nixvm-golden = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-golden { };
         # a disk that follows its golden's current version: made again at a cold start when the golden moved on, the replaced disk kept (follow / back)
