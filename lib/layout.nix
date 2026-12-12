@@ -265,7 +265,8 @@ let
         "replication target of ${what}: created by zfs receive (the backup plan's first send), not by the convergence service";
     in
     rec {
-      inherit (v) host pool label boards update tmp errors exceptions;
+      inherit (v) host pool label boards update errors exceptions;
+      tmpKeep = v.tmp.keep; # how many old seat disks stay per seat and system (the setting `tmp.keep`)
       # THE UPDATE HOST: the goldens are updated there only; here they are replicas when it is another host
       updateHost = if v.update.host == null then v.host else v.update.host;
       isUpdateHost = updateHost == v.host;
@@ -307,7 +308,7 @@ let
         disk = dataset r.purpose r.os;
         golden = golden r.os;
         inherit tmp;
-        keep = v.tmp.keep;
+        keep = tmpKeep;
         service = "nixvm-follow-${r.purpose}-${r.os}";
       }) (filter (r: r.clone && !r.runtime && isVolume r) v.disks);
       # THE REPLICAS: the goldens of this host that another host updates (packages/nixvm-replica pulls them from there)
