@@ -34,12 +34,12 @@ in
         map (f: {
           name = f.service;
           value = {
-            description = "nixvm: make ${f.disk} again from the current version of ${f.golden} when it moved on (the replaced disk is kept under ${f.kept})";
+            description = "nixvm: make ${f.disk} again from the current version of ${f.golden} when it moved on (the replaced disk is parked under ${f.tmp})";
             environment.PATH = lib.mkForce path; # the units' whole PATH (NixOS and system-manager both set one from `path`)
             serviceConfig = {
               Type = "oneshot";
               ExecStart = pkgs.writeShellScript f.service ''
-                exec ${tools.seat}/bin/nixvm-seat follow --disk ${esc f.disk} --golden ${esc f.golden} --kept ${esc f.kept} ${
+                exec ${tools.seat}/bin/nixvm-seat follow --disk ${esc f.disk} --golden ${esc f.golden} --tmp ${esc f.tmp} --keep ${toString f.keep} ${
                   lib.concatMapStringsSep " " (s: "--save ${esc s}") (saves."${f.purpose}/${f.os}" or [ ])
                 }
               '';

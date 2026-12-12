@@ -71,7 +71,7 @@
       } // {
         # a golden VM image's versions: freeze, then update (open = the freeze / close / rollback; closed = the backup plan's guard), base, prune
         nixvm-golden = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-golden { };
-        # a disk that follows its golden's current version: made again at a cold start when the golden moved on, the replaced disk kept (follow / back)
+        # a disk that follows its golden's current version: made again at a cold start when the golden moved on, the replaced disk parked in the temporary area (follow / back)
         nixvm-seat = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-seat { nixvm-golden = self.packages.${system}.nixvm-golden; };
         # a golden received from its update host: the accepted versions, pulled, never -F (pull / follow)
         nixvm-replica = nixpkgs.legacyPackages.${system}.callPackage ./packages/nixvm-replica { nixvm-golden = self.packages.${system}.nixvm-golden; };
@@ -161,7 +161,7 @@
                 }/bin/nixvm-golden
                 touch $out
               '';
-          # The seat tool RUN against a simulated pool: follow (the old disk kept, never destroyed), the refusals, a failed swap put back, back/release.
+          # The seat tool RUN against a simulated pool: follow (the old disk parked, the oldest beyond the number destroyed), the refusals, a failed swap put back, back/release.
           seat-tool =
             nixpkgs.legacyPackages.${buildSystem}.runCommand "nixvm-seat-tool-tests"
               { nativeBuildInputs = [ nixpkgs.legacyPackages.${buildSystem}.python3 ]; }

@@ -92,6 +92,11 @@ if v == "snapshot":
     d, s = split(a[-1])
     if snap(a[-1]): die("dataset already exists")
     m["txg"] += 1; ds[d]["snaps"].append({"n": s, "txg": m["txg"], **{k: ds[d][k] for k in ("content", "ref", "trimmed_from") if k in ds[d]}}); save(); sys.exit(0)
+if v == "destroy" and "@" not in a[-1]:
+    tgt = a[-1]
+    if tgt not in ds: die("no dataset")
+    if "-r" not in a: die("stub: a dataset is destroyed with -r")
+    del ds[tgt]; save(); sys.exit(0)
 if v == "destroy":
     tgt = a[-1]; x = snap(tgt)
     if x is None: die("no snapshot")
@@ -261,6 +266,22 @@ p, m = run(m, "prune", "--golden", g, "--keep", "2")
 check(p.returncode == 0, f"prune: {p.stderr}")
 check(snaps(m, g) == ["v2", "v5", "2030-12-08-170017", "2030-12-01", "2030-12-03", "2030-12-04"], f"prune: newest 2, the used one, no v<N> touched ({snaps(m, g)})")
 refused(pool()[1], ["prune", "--golden", g], "prune without the owner's number", "positive number")
+
+# 5b. prune with the temporary area: a version whose ONLY clones are old disks under it is retired and the disks go with it; a live clone or an old
+# disk outside the area keeps its version; without --tmp nothing of the area is touched
+g, m = pool()
+for i, d in enumerate(["2030-12-01", "2030-12-02", "2030-12-03", "2030-12-04"]):
+    m["ds"][g]["snaps"].append({"n": d, "txg": 20 + i, "content": d})
+m["ds"]["p/vm/tmp/gpu.win.1"] = {"origin": f"{g}@2030-12-01", "snaps": [], "ro": "off"}
+m["ds"]["p/vm/tmp/gpu.win.2"] = {"origin": f"{g}@2030-12-01", "snaps": [], "ro": "off"}
+m["ds"]["p/vm/tmp/gpu.win.3"] = {"origin": f"{g}@2030-12-02", "snaps": [], "ro": "off"}
+m["ds"]["p/vm/other/win"] = {"origin": f"{g}@2030-12-02", "snaps": [], "ro": "off"}
+p, m2 = run(m, "prune", "--golden", g, "--keep", "2")
+check("p/vm/tmp/gpu.win.1" in m2["ds"] and f"2030-12-01" in snaps(m2, g), "prune without --tmp: old disks and their version stay")
+p, m = run(m, "prune", "--golden", g, "--keep", "2", "--tmp", "p/vm/tmp")
+check(p.returncode == 0, f"prune --tmp: {p.stderr}")
+check("p/vm/tmp/gpu.win.1" not in m["ds"] and "p/vm/tmp/gpu.win.2" not in m["ds"] and "2030-12-01" not in snaps(m, g), f"prune --tmp: the version and both old disks cloned from it are gone ({snaps(m, g)})")
+check("p/vm/tmp/gpu.win.3" in m["ds"] and "2030-12-02" in snaps(m, g) and "p/vm/other/win" in m["ds"], "prune --tmp: a version a live clone also uses stays with its old disk")
 
 # 6. ACCEPTANCE: accept marks a version and publishes the event; current is the newest accepted version; wait blocks until it moves
 pub = os.path.join(tmp, "publish")

@@ -60,6 +60,10 @@ if v == "list":
     sys.exit(0 if ok else 1)
 if v == "get":
     tgt, prop = a[-1], a[-2]
+    if "@" in tgt:
+        x = snap(tgt)
+        if x is None: die("no snapshot")
+        print({"clones": ",".join(sorted(n for n, dd in ds.items() if dd.get("origin") == tgt)) or "-", "used": str(x.get("used", 0))}[prop]); sys.exit(0)
     d = ds.get(tgt)
     if d is None: die("no dataset")
     print({"origin": d.get("origin") or "-", "used": d.get("used", "8K")}.get(prop, d.get("props", {}).get(prop, "-"))); sys.exit(0)
@@ -82,6 +86,13 @@ if v == "create":
     tgt = a[-1]
     if tgt in ds: die("dataset already exists")
     ds[tgt] = {"snaps": [], "fs": True}; save(); sys.exit(0)
+if v == "destroy":
+    tgt = a[-1]
+    if tgt not in ds: die("no dataset")
+    if "-r" not in a: die("stub: a dataset is destroyed with -r")
+    if os.environ.get("ZFAIL_DESTROY") == tgt: die("stub: this destroy fails")
+    for n in [n for n in ds if n == tgt or n.startswith(tgt + "/")]: del ds[n]
+    save(); sys.exit(0)
 if v == "rename":
     src, tgt = a[-2], a[-1]
     if src not in ds: die("no dataset")
@@ -104,7 +115,7 @@ exit 0
 
 G = "p/vm/golden/win"
 D = "p/vm/headless/win"
-R = "p/vm/kept"
+R = "p/vm/tmp"
 
 
 def pool():
@@ -115,7 +126,7 @@ def pool():
             {"n": "2030-12-08-170017", "txg": 8},
             {"n": "2030-12-10", "txg": 10, "props": {"nixvm:accepted": "on"}},
         ]},
-        D: {"origin": f"{G}@v5", "snaps": [{"n": "2030-12-09-030602", "txg": 9}], "used": "318M"},
+        D: {"origin": f"{G}@v5", "snaps": [{"n": "2030-12-09-030602", "txg": 9}], "used": "333447168"},
     }}
 
 
@@ -141,7 +152,7 @@ def run(state, *args, extra_env=None):
         return p, json.load(f)
 
 
-def kept_of(m):
+def tmp_of(m):
     return sorted(n for n in m["ds"] if n.startswith(R + "/headless.win."))
 
 
@@ -152,22 +163,22 @@ def refused(state, args, what, needle, **kw):
     check(json.dumps(after["ds"], sort_keys=True) == before, f"{what}: nothing changed")
 
 
-follow = ["follow", "--disk", D, "--golden", G, "--kept", R, "--save", save_file]
+follow = ["follow", "--disk", D, "--golden", G, "--tmp", R, "--save", save_file]
 
 # 1. the golden moved on: the seat is made again from the current version, the old disk is kept with its snapshots
 m = pool()
 p, m = run(m, *follow)
 check(p.returncode == 0, f"follow: {p.stderr}")
 check(m["ds"][D]["origin"] == f"{G}@2030-12-10", f"follow: the seat is a clone of the current version ({m['ds'][D].get('origin')})")
-k = kept_of(m)
+k = tmp_of(m)
 check(len(k) == 1 and m["ds"][k[0]]["origin"] == f"{G}@v5" and m["ds"][k[0]]["snaps"][0]["n"] == "2030-12-09-030602", f"follow: the old disk is kept with its snapshots ({k})")
-check(m["ds"][k[0]].get("props", {}).get("nixvm:kept-from") == D, "follow: the kept disk says what it was")
+check(m["ds"][k[0]].get("props", {}).get("nixvm:tmp-from") == D, "follow: the kept disk says what it was")
 check(R in m["ds"] and f"{D}.next" not in m["ds"], "follow: the kept hull exists, nothing prepared is left")
-check(not any(l.startswith("destroy") for l in m["log"]), "follow: never a destroy")
+check(not any(l.startswith("destroy") for l in m["log"]), "follow: below the number nothing is destroyed")
 
 # 2. again: nothing to do
 p, m2 = run(m, *follow)
-check(p.returncode == 0 and "already follows" in p.stdout and kept_of(m2) == k, f"follow twice: nothing happens ({p.stdout.strip()})")
+check(p.returncode == 0 and "already follows" in p.stdout and tmp_of(m2) == k, f"follow twice: nothing happens ({p.stdout.strip()})")
 
 # 3. a newer version that is not accepted is not followed
 m = pool()
@@ -201,7 +212,7 @@ check(p.returncode == 0 and "held" in p.stdout and m2["ds"][D]["origin"] == f"{G
 # 6. the second rename fails: the disk is put back, the prepared clone stays and is reused by the next run
 m = pool()
 p, m = run(m, *follow, extra_env={"ZFAIL_RENAME": f"{D}.next"})
-check(p.returncode == 1 and m["ds"][D]["origin"] == f"{G}@v5" and m["ds"][f"{D}.next"]["origin"] == f"{G}@2030-12-10" and kept_of(m) == [], f"a failed swap puts the disk back ({p.stderr.strip()})")
+check(p.returncode == 1 and m["ds"][D]["origin"] == f"{G}@v5" and m["ds"][f"{D}.next"]["origin"] == f"{G}@2030-12-10" and tmp_of(m) == [], f"a failed swap puts the disk back ({p.stderr.strip()})")
 p, m = run(m, *follow)
 check(p.returncode == 0 and m["ds"][D]["origin"] == f"{G}@2030-12-10" and f"{D}.next" not in m["ds"], f"the next run reuses the prepared clone ({p.stderr.strip()})")
 
@@ -215,20 +226,73 @@ m = pool()
 _, m = run(m, *follow)
 import time
 time.sleep(1.1)  # the kept names carry a stamp to the second
-p, m = run(m, "back", "--disk", D, "--kept", R, "--save", save_file)
+p, m = run(m, "back", "--disk", D, "--tmp", R, "--save", save_file)
 check(p.returncode == 0 and m["ds"][D]["origin"] == f"{G}@v5" and m["ds"][D].get("props", {}).get("nixvm:hold") == "on", f"back: the old disk returns, held ({p.stderr.strip()})")
-k = kept_of(m)
+k = tmp_of(m)
 check(len(k) == 1 and m["ds"][k[0]]["origin"] == f"{G}@2030-12-10", f"back: the replaced disk is kept ({k})")
 p, m = run(m, *follow)
 check("held" in p.stdout and m["ds"][D]["origin"] == f"{G}@v5", "follow after back: held")
-p, m = run(m, "kept", "--disk", D, "--kept", R)
+p, m = run(m, "tmp", "--disk", D, "--tmp", R)
 check(p.stdout.count("\n") == 1 and f"{G}@2030-12-10" in p.stdout, f"kept: lists the kept disk ({p.stdout.strip()})")
 p, m = run(m, "release", "--disk", D)
 time.sleep(1.1)
 p, m = run(m, *follow)
-check(p.returncode == 0 and m["ds"][D]["origin"] == f"{G}@2030-12-10" and len(kept_of(m)) == 2, f"release, then follow: the golden is followed again ({p.stderr.strip()})")
-check(not any(l.startswith("destroy") for l in m["log"]), "back/release/follow: never a destroy")
-refused(pool(), ["back", "--disk", D, "--kept", R], "back without a kept disk", "no kept disk")
+check(p.returncode == 0 and m["ds"][D]["origin"] == f"{G}@2030-12-10" and len(tmp_of(m)) == 2, f"release, then follow: the golden is followed again ({p.stderr.strip()})")
+check(not any(l.startswith("destroy") for l in m["log"]), "back/release/follow: below the number nothing is destroyed")
+refused(pool(), ["back", "--disk", D, "--tmp", R], "back without an old disk", "no old disk")
+
+# 9. THE NUMBER: the last three old disks stay; when a fourth arrives the oldest is destroyed in the swap itself, with its snapshots
+def old(stamp, origin="v5"):
+    return {"origin": f"{G}@{origin}", "snaps": [{"n": "s", "txg": 1}], "used": 1000}
+
+
+m = pool()
+m["ds"][R] = {"snaps": [], "fs": True}
+for st in ("20200101-000001", "20200101-000002", "20200101-000003"):
+    m["ds"][f"{R}/headless.win.{st}"] = old(st)
+p, m = run(m, *follow)
+k = tmp_of(m)
+check(p.returncode == 0 and len(k) == 3 and f"{R}/headless.win.20200101-000001" not in k and f"{R}/headless.win.20200101-000002" in k, f"the fourth old disk destroys the oldest ({k})")
+check(any(l.startswith("destroy -r") for l in m["log"]) and f"{R}/headless.win.20200101-000001/s" not in str(m["ds"]), "the oldest goes with -r")
+check("destroyed the old disk" in p.stdout, f"the swap says what it destroyed ({p.stdout.strip()})")
+# another seat's old disks are never touched
+m = pool()
+m["ds"][R] = {"snaps": [], "fs": True}
+for st in ("1", "2", "3"):
+    m["ds"][f"{R}/headless.win.2020010{st}"] = old(st)
+m["ds"][f"{R}/gpu.mac.20201101"] = old("x")
+p, m = run(m, *follow, "--keep", "2")
+check(len(tmp_of(m)) == 2 and f"{R}/gpu.mac.20201101" in m["ds"], f"--keep 2: two stay, another seat's disk is not touched ({tmp_of(m)})")
+refused(pool(), [*follow, "--keep", "0"], "a zero number", "positive number")
+refused(pool(), [*follow, "--keep", "x"], "a non-number", "positive number")
+# a destroy zfs refuses never fails the swap
+m = pool()
+m["ds"][R] = {"snaps": [], "fs": True}
+for st in ("1", "2", "3"):
+    m["ds"][f"{R}/headless.win.2020010{st}"] = old(st)
+p, m = run(m, *follow, extra_env={"ZFAIL_DESTROY": f"{R}/headless.win.20200101"})
+check(p.returncode == 0 and m["ds"][D]["origin"] == f"{G}@2030-12-10" and f"{R}/headless.win.20200101" in m["ds"], f"a refused destroy does not fail the swap ({p.stderr.strip()})")
+# back trims as well
+m = pool()
+m["ds"][R] = {"snaps": [], "fs": True}
+for st in ("1", "2", "3"):
+    m["ds"][f"{R}/headless.win.2020010{st}"] = old(st, "2030-12-10")
+p, m = run(m, "back", "--disk", D, "--tmp", R)
+check(p.returncode == 0 and len(tmp_of(m)) == 3, f"back: the number holds ({tmp_of(m)})")
+
+# 10. THE REAL COST: the old disks' own bytes plus the golden versions only they keep alive
+m = pool()
+m["ds"][R] = {"snaps": [], "fs": True}
+m["ds"][f"{R}/headless.win.20200101"] = {"origin": f"{G}@2030-12-08-170017", "snaps": [], "used": 500}
+m["ds"][f"{R}/headless.win.20200102"] = {"origin": f"{G}@v5", "snaps": [], "used": 700}
+for x in m["ds"][G]["snaps"]:
+    x["used"] = {"v5": 11, "2030-12-08-170017": 22, "2030-12-10": 33}[x["n"]]
+p, m = run(m, "status", "--disk", D, "--golden", G, "--tmp", R)
+rows = dict(l.split("\t") for l in p.stdout.strip().split("\n"))
+# v5 is also the origin of the live seat D: it stays alive without the old disks; only 2030-12-08-170017 is theirs alone
+check(rows.get("tmp-disks") == "2" and rows.get("tmp-bytes") == "1200" and rows.get("tmp-golden-bytes") == "22" and rows.get("tmp-total-bytes") == "1222", f"status reports the real cost ({rows})")
+p, m = run(m, "status", "--disk", D, "--golden", G)
+check("tmp-disks" not in p.stdout, "status without --tmp reports no cost")
 
 print("seat tool:", "FAIL" if fail else "all checks pass")
 sys.exit(fail)

@@ -12,7 +12,7 @@
 #     profile, and as `nixvm.layout.package` for a consumer's own units;
 #   - THE CLONES THAT FOLLOW (a purpose with `clone`): one root oneshot `nixvm-follow-<purpose>-<os>` each (packages/nixvm-seat; lib/units.nix) that the
 #     domains' session account (`follow.user`) may start; the domains' start command starts it at a cold start: the disk is made again from the
-#     golden's CURRENT version (the newest accepted one) when it moved on, the replaced disk kept under <root>/kept;
+#     golden's CURRENT version (the newest accepted one) when it moved on, the replaced disk parked under <root>/tmp (the last `tmp.keep`, default 3);
 #   - THE ONE UPDATE HOST (`facts.update.host`): there, `zfs send` of the goldens other hosts receive is delegated to `facts.update.sendAs` and the
 #     acceptance events are published in /run/nixvm-golden; on any other NixOS host that lists a golden, `nixvm-replica-<os>` pulls it from
 #     `replicaFrom` (packages/nixvm-replica);
@@ -316,6 +316,13 @@ let
           description = "The account on the update host the replicas pull as (it is delegated `zfs send` of the goldens they receive, nothing else).";
         };
       };
+      tmp = {
+        keep = mkOption {
+          type = types.ints.positive;
+          default = 3;
+          description = "How many old disks of a seat stay in the temporary area per seat and system; when another arrives the oldest is destroyed, in the swap itself.";
+        };
+      };
       backup = {
         hosts = mkOption {
           type = types.listOf types.str;
@@ -434,7 +441,7 @@ in
       type = types.package;
       default = pkgs.callPackage ../../packages/nixvm-seat { nixvm-golden = cfg.package; };
       defaultText = lib.literalExpression "nixvm's nixvm-seat";
-      description = "The follow tool of the clones (follow / back / release / kept / status).";
+      description = "The follow tool of the clones (follow / back / release / tmp / status).";
     };
     replicaPackage = mkOption {
       type = types.package;

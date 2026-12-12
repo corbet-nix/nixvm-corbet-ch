@@ -50,7 +50,7 @@ evaluation time:
 | `systemManagerModules.default` | the same module as `vm-host` |
 | `packages.x86_64-linux.cwld` | the `cwld` runtime with the Linux host drivers: the released build of the cwld repository, fetched by version and checksum |
 | `packages.<system>.nixvm-golden` | the golden-image version tool (the daily update, freeze then update: `open`, `close`, `rollback`, `closed`; `base`, `prune`; acceptance: `accept`, `accepted`, `current`, `wait`) |
-| `packages.<system>.nixvm-seat` | a disk that follows its golden's current version (`follow`, `back`, `release`, `kept`, `status`); the replaced disk is kept, never destroyed |
+| `packages.<system>.nixvm-seat` | a disk that follows its golden's current version (`follow`, `back`, `release`, `tmp`, `status`); the replaced disk is parked in `<root>/tmp` (the last three stay, the oldest goes in the swap) |
 | `packages.<system>.nixvm-replica` | a golden received from its update host: the accepted versions, pulled incrementally, never forced (`pull`, `follow`) |
 | `packages.<system>.nixvm-uefi-tpm` | a VM's UEFI store and TPM state as configuration (`render`, `install`, `drift`, `capture`; `.vars` builds a declared store) |
 | `lib.mkDomainXML` | the pure domain-XML renderer used by `guests` |

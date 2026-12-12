@@ -7,11 +7,11 @@ once, as facts (`nixvm.layout.facts`: hosts, disk rows, backup), and reads every
 | `resolved.` | what |
 |---|---|
 | `dataset p o`, `zvol p o`, `dir p`, `golden o`, `root` | the paths of a row, a purpose's filesystem, the tree |
-| `follows` | the clone rows that follow their golden here (not runtime): disk, golden, the `kept` hull, the unit `nixvm-follow-<purpose>-<os>` |
+| `follows` | the clone rows that follow their golden here (not runtime): disk, golden, the `tmp` hull and the number of old disks it holds (`keep`), the unit `nixvm-follow-<purpose>-<os>` |
 | `updateHost`, `isUpdateHost`, `replicas`, `sources`, `sendAs` | the one host goldens are updated on; the goldens this host receives from it (`nixvm-replica-<os>`); on the update host, the goldens others receive and the account they pull as |
 | `hostName p o`, `serviceName p o` | `p.o.vm.<label>`, `p-o-vm-<label>` |
 | `row p o`, `disks` | the facts of a row, all rows of the host |
-| `catalog` | the tree's dataset declarations (nixfs catalog shape): the root, one filesystem per purpose, every non-runtime row, the `kept` hull when a clone follows; goldens readonly |
+| `catalog` | the tree's dataset declarations (nixfs catalog shape): the root, one filesystem per purpose, every non-runtime row, the `tmp` hull when a clone follows; goldens readonly |
 | `backupSources`, `backupCatalog` | source -> mirror (`<backup.root>/<purpose>`) per backed-up purpose, and the mirrors' declarations (receive-created) |
 | `udevRules` | one line per zvol row with an `owner` (the module installs them) |
 
@@ -66,9 +66,12 @@ blocks until it is not HAVE (inotify on that directory, no timer). No row pins a
 A purpose with `clone = true` makes each of its disks a clone of its OS's golden that FOLLOWS the current version. For a disk the host keeps (not a
 runtime row; a dev clone's tool makes its own from `current`), the module renders a root oneshot `nixvm-follow-<purpose>-<os>` and a polkit rule that
 lets `follow.user` start it. The domain's start command starts it at a COLD start, before it opens the disk: `nixvm-seat follow` prepares a clone of
-the current version, renames the disk to `<root>/kept/<purpose>.<os>.<stamp>` (with its snapshots) and puts the new clone in its place. It never runs
-under an open device or a saved session (`follow.saves`), never destroys, and puts the old name back when a step fails. `nixvm-seat back` returns the
-newest kept disk and HOLDS it (follow leaves it alone) until `release`. Deleting kept disks is the operator's.
+the current version, renames the disk to `<root>/tmp/<purpose>.<os>.<stamp>` (with its snapshots) and puts the new clone in its place. It never runs
+under an open device or a saved session (`follow.saves`) and puts the old name back when a step fails. `<root>/tmp` is TEMPORARY: not a node of the
+storage tree, never backed up, wipeable at any time. The last `tmp.keep` old disks per seat and system stay (default 3); when a further one arrives the
+oldest is destroyed in the swap itself, no timer. `nixvm-golden prune --tmp <root>/tmp` retires a golden version together with the old disks cloned
+only from it. `nixvm-seat back` returns the newest old disk and HOLDS it (follow leaves it alone) until `release`; `nixvm-seat status --tmp` reports
+the real cost (the old disks plus the golden versions only they keep alive).
 
 `update.host` is the ONE host goldens are updated on. Every other host a golden row lists receives it: `nixvm-replica-<os>` pulls the accepted versions
 from `replicaFrom` over ssh, each as an incremental stream from the previous one, received without `-F` (a replica that diverged is refused), and accepts

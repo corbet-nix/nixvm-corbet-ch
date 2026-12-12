@@ -257,7 +257,8 @@ in
         os = "win";
         disk = "tank/vm/headless/win";
         golden = "tank/vm/golden/win";
-        kept = "tank/vm/kept";
+        tmp = "tank/vm/tmp";
+        keep = 3;
         service = "nixvm-follow-headless-win";
         domains = [ ];
         owner = { user = "alice"; group = "disk"; mode = "0660"; };
@@ -330,9 +331,9 @@ in
       "tank/vm/headless/win"
       "tank/vm/inputs"
       "tank/vm/inputs/mac"
-      "tank/vm/kept"
+      "tank/vm/tmp"
     ]
-    && big.catalog."tank/vm/kept".properties.canmount == "off"
+    && big.catalog."tank/vm/tmp".properties.canmount == "off"
   ) (toString (lib.attrNames big.catalog)))
   (check "layout/a-golden-is-a-readonly-volume-a-clone-takes-its-goldens-size" (
     big.catalog."tank/vm/golden/win".properties.readonly == "on"

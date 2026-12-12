@@ -37,13 +37,15 @@
 #                                                                     host the goldens are updated on (null: each host its own); every other host a
 #                                                                     golden row lists RECEIVES it as a replica (packages/nixvm-replica, pulled);
 #                                                                     `sendAs`: the account on `host` the replicas pull as (a `zfs allow ... send`)
+#   tmp            = { keep ? 3; }                                  the TEMPORARY area <root>/tmp (replaced seat disks): how many old disks per seat
+#                                                                     and system stay; a further one destroys the oldest, in the swap itself
 #   backup         = { hosts = [ ]; purposes = [ ]; root = null;    which hosts' purposes are replicated, and the mirror root: <root>/<purpose>/<os>;
 #                      properties = { }; }                          the hull's creation-time properties (the source's encoding: a received filesystem keeps it)
 #
 # VERSIONS: a golden's versions are its snapshots `@v<N>` (hand-cut) and `@YYYY-MM-DD` (the daily FREEZE before that day's update, which then runs on
 # the golden itself and is verified in place; a failure rolls back to the freeze). The tool (packages/nixvm-golden) is the other half of that rule.
 # CURRENT: the newest version the update flow ACCEPTED (nixvm-golden accept / current). A clone row follows it: a seat is made again from it at its
-# next cold start, the disk it replaces kept under <root>/kept (packages/nixvm-seat, the units of lib/units.nix); a dev clone is made from it by its
+# next cold start, the disk it replaces parked under <root>/tmp (packages/nixvm-seat, the units of lib/units.nix); a dev clone is made from it by its
 # tool. No row pins a version: there is no `base`.
 { }:
 let
@@ -188,6 +190,10 @@ let
         sendAs = null;
       }
       // setOnly (facts.update or { });
+      tmp = {
+        keep = 3;
+      }
+      // setOnly (facts.tmp or { });
       # the golden rows of the fleet, for the replica pairing (the update host's dataset of a golden another host receives)
       goldenRows = filter (r: r.purpose == "golden") ((facts.disks or [ ]) ++ osDisks facts);
       updateView = let u = (facts.update or { }).host or null; in if u == null || u == host then null else forHost (removeAttrs facts [ "update" ] // { update = { }; }) u;
@@ -259,7 +265,7 @@ let
         "replication target of ${what}: created by zfs receive (the backup plan's first send), not by the convergence service";
     in
     rec {
-      inherit (v) host pool label boards update errors exceptions;
+      inherit (v) host pool label boards update tmp errors exceptions;
       # THE UPDATE HOST: the goldens are updated there only; here they are replicas when it is another host
       updateHost = if v.update.host == null then v.host else v.update.host;
       isUpdateHost = updateHost == v.host;
@@ -294,13 +300,14 @@ let
           v.boards.${r.board} or (throw "nixvm layout: ${purpose}/${os} names the board '${r.board}', which facts.boards does not have");
 
       # THE CLONES THAT FOLLOW (purposes with `clone`; a runtime row is its tool's, e.g. a dev clone): made again from the golden's current version at a
-      # cold start, the replaced disk kept under `kept` (packages/nixvm-seat; the units: lib/units.nix)
-      kept = "${treeRoot}/kept";
+      # cold start, the replaced disk parked under `tmp` (packages/nixvm-seat; the units: lib/units.nix)
+      tmp = "${treeRoot}/tmp";
       follows = map (r: {
         inherit (r) purpose os domains owner;
         disk = dataset r.purpose r.os;
         golden = golden r.os;
-        inherit kept;
+        inherit tmp;
+        keep = v.tmp.keep;
         service = "nixvm-follow-${r.purpose}-${r.os}";
       }) (filter (r: r.clone && !r.runtime && isVolume r) v.disks);
       # THE REPLICAS: the goldens of this host that another host updates (packages/nixvm-replica pulls them from there)
@@ -328,7 +335,7 @@ let
       sendAs = v.update.sendAs;
 
       # ZFS dataset declarations (the nixfs catalog shape): the tree root (posix ACLs, case-sensitive names), one filesystem per purpose, every row that
-      # is not made at run time, and the hull of the kept disks when a clone follows here. Volumes are sparse 16K; a golden is readonly (only the daily
+      # is not made at run time, and the hull of the temporary area when a clone follows here. Volumes are sparse 16K; a golden is readonly (only the daily
       # update opens it, through the golden tool; a replica is received, never opened).
       catalog = {
         ${treeRoot} = {
@@ -359,8 +366,8 @@ let
           { }
         else
           {
-            ${kept} = {
-              note = "the disks a follow replaced, kept until the operator deletes them (nixvm-seat); never backed up";
+            ${tmp} = {
+              note = "temporary: the disks a follow replaced, the last few per seat and system (nixvm-seat); not a node of the storage tree, never backed up, may be wiped at any time";
               properties.canmount = "off";
             };
           }

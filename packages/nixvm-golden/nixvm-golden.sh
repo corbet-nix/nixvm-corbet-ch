@@ -25,8 +25,10 @@
 # A clone is always made from a version, never from the head: clones run one update behind (the next run's freeze makes today's result a version).
 #   nixvm-golden base GOLDEN
 #       print the golden's newest VERSION.
-#   nixvm-golden prune --golden G --keep N
+#   nixvm-golden prune --golden G --keep N [--tmp R]
 #       RETENTION of the dated versions: keep the newest N and every one a clone uses; a held one stays (zfs refuses). `@v<N>` are never pruned.
+#       With --tmp R (the temporary area of replaced seat disks, packages/nixvm-seat) a version whose ONLY clones are old disks under R is retired too:
+#       those disks are destroyed with it (a version a live clone uses, or one an old disk outside R uses, stays).
 #
 # ACCEPTANCE: a version becomes the golden's CURRENT one only when the update flow accepts it (or a hand-cut `v<N>` is accepted by hand). Clones that
 # follow the golden (seats, dev clones, the replicas on other hosts) use the current version, never the head and never an unaccepted version.
@@ -45,6 +47,12 @@ set -euo pipefail
 
 die() { echo "REFUSED: $*" >&2; exit 1; }
 nodeps() { local d; d=$(zfs get -H -o value clones "$1" 2>/dev/null || echo -); [ "$d" = - ] || [ -z "$d" ]; }
+# every clone of snapshot $1 is an old seat disk under the temporary area $tmp (and there is at least one)
+only_tmp() {
+  local c
+  [ -n "$tmp" ] || return 1
+  for c in $(zfs get -H -o value clones "$1" | tr ',' ' '); do [[ "$c" == "$tmp/"* ]] || return 1; done
+}
 exists() { zfs list -H -o name "$1" >/dev/null 2>&1; }
 ds_re='^[A-Za-z0-9_./:-]+$'
 dated_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
@@ -55,12 +63,13 @@ newest() { snaps "$1" | tail -n1 | cut -f1; }
 ro() { [ "$(zfs get -H -o value readonly "$1")" = on ]; }
 
 verb=${1:-}; shift || true
-golden=""; day=""; keep=""; goldens=(); have=""; have_set=""; version=""; publish=/run/nixvm-golden
+golden=""; day=""; keep=""; goldens=(); have=""; have_set=""; version=""; publish=/run/nixvm-golden; tmp=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --golden) golden=$2; shift 2 ;;
     --date) day=$2; shift 2 ;;
     --keep) keep=$2; shift 2 ;;
+    --tmp) tmp=$2; shift 2 ;;
     --publish) publish=$2; shift 2 ;;
     -*) die "unknown argument '$1'" ;;
     *)
@@ -78,6 +87,7 @@ case "$verb" in
   closed) [ "${#goldens[@]}" -gt 0 ] || die "closed needs at least one golden" ;;
   *) [[ "$golden" =~ $ds_re ]] || die "the golden '$golden' is not a dataset name" ;;
 esac
+[ -z "$tmp" ] || [[ "$tmp" =~ $ds_re ]] || die "--tmp '$tmp' is not a dataset name"
 case "$verb" in open | close | rollback) [[ "$day" =~ $dated_re ]] || die "--date '$day' is not YYYY-MM-DD" ;; esac
 [ "$verb" != wait ] || [ -n "$have_set" ] || die "wait needs GOLDEN and the version the caller HAS (empty: '')"
 # the accepted versions of $1, oldest first (a version: v<N> or YYYY-MM-DD; accepted: nixvm:accepted=on)
@@ -158,7 +168,12 @@ case "$verb" in
     for sn in "${vers[@]}"; do
       i=$((i + 1))
       [ "$i" -gt "$keep" ] || { echo "kept $sn (one of the newest $keep)"; continue; }
-      nodeps "$sn" || { echo "kept $sn (a clone uses it)"; continue; }
+      if ! nodeps "$sn"; then
+        only_tmp "$sn" || { echo "kept $sn (a clone uses it)"; continue; }
+        for c in $(zfs get -H -o value clones "$sn" | tr ',' ' '); do
+          if zfs destroy -r "$c"; then echo "destroyed the old disk $c (cloned from the retired $sn)"; else echo "kept $sn (zfs refused to destroy $c)"; continue 2; fi
+        done
+      fi
       if zfs destroy "$sn"; then echo "pruned $sn"; else echo "kept $sn (zfs refused the destroy: a hold)"; fi
     done
     ;;
@@ -207,5 +222,5 @@ case "$verb" in
     done
     ;;
 
-  *) die "usage: nixvm-golden open|close|rollback --golden G --date YYYY-MM-DD | closed G... | base G | prune --golden G --keep N | accept G@V [--publish DIR] | accepted G | current G | wait G HAVE [--publish DIR]" ;;
+  *) die "usage: nixvm-golden open|close|rollback --golden G --date YYYY-MM-DD | closed G... | base G | prune --golden G --keep N [--tmp R] | accept G@V [--publish DIR] | accepted G | current G | wait G HAVE [--publish DIR]" ;;
 esac
