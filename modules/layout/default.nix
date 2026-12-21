@@ -449,6 +449,14 @@ in
       defaultText = lib.literalExpression "nixvm's nixvm-replica";
       description = "The replica tool (pull / follow).";
     };
+    followHook = mkEnableOption ''
+      the libvirt qemu prepare hook that starts each follow unit. When enabled and
+      `resolved.follows` is non-empty, the system libvirt domains named by each
+      follow row start that row's follow unit at the qemu `prepare` hook, before
+      the domain opens its disk; a refusal (the disk is open, a saved session
+      exists) is logged and never stops the start. Session domains are unaffected:
+      their start commands start the follow unit.
+    '';
     follow = {
       user = mkOption {
         type = types.nullOr types.str;
@@ -524,6 +532,17 @@ in
       // lib.optionalAttrs (resolved.replicas != [ ]) replicaUnits.services
       // units.send { inherit pkgs; layout = resolved; path = toolPath; };
     security.polkit.extraConfig = lib.mkIf (resolved.follows != [ ]) followUnits.polkit;
+    virtualisation.libvirtd.hooks.qemu = lib.mkIf (cfg.followHook && resolved.follows != [ ]) {
+      nixvm-follow = pkgs.writeShellScript "nixvm-follow-hook" ''
+        [ "$2" = prepare ] || exit 0
+        case "$1" in
+        ${lib.concatMapStrings (f: lib.concatMapStrings (d: ''
+          ${lib.escapeShellArg d}) ${config.systemd.package}/bin/systemctl start ${f.service}.service || echo "nixvm-follow: ${f.disk} did not follow its golden (journalctl -u ${f.service}); $1 starts on it as it is" >&2 ;;
+        '') f.domains) resolved.follows}
+        esac
+        exit 0
+      '';
+    };
     systemd.tmpfiles.rules = lib.optional (resolved.isUpdateHost && resolved.sources != [ ]) "d /run/nixvm-golden 0755 root root -";
     networking.networkmanager.dispatcherScripts = lib.mkIf (resolved.replicas != [ ] && config.networking.networkmanager.enable) [
       { source = pkgs.writeText "nixvm-replica-dispatcher" replicaUnits.dispatcher; }

@@ -231,6 +231,27 @@ let
   };
   osId = (onOs osIdFacts "big" { firmwareDir = "/firmware"; }).nixvm.layout.resolved;
   withDomains = f: f // { os = map (o: if o.os == "win" then o // { disks = o.disks // { headless = o.disks.headless // { domains = [ "seat" ]; }; }; } else o) f.os; };
+  # a follow row that names a system domain (as facts.disks rows carry `domains`): the fixture the follow hook renders for
+  hookFacts = facts // {
+    disks = map (
+      r:
+      if r.purpose == "headless" && r.os == "win" then r // { domains = [ "seat" ]; } else r
+    ) facts.disks;
+  };
+  hookCfg =
+    extra:
+    evalNixos [
+      layoutModule
+      {
+        nixvm.layout = {
+          enable = true;
+          host = "big";
+          facts = hookFacts;
+        } // common // extra;
+      }
+    ];
+  hookOn = hookCfg { followHook = true; };
+  hookOff = hookCfg { };
   withDisks = disks: [
     layoutModule
     {
@@ -479,4 +500,21 @@ in
   (check "os-rule/the-udev-text-does-not-depend-on-the-row-order" (
     (onOs (osFacts // { os = lib.reverseList osFacts.os; }) "big" { }).nixvm.layout.resolved.udevRules == osBig.udevRules
   ) "")
+  (check "layout/follow-hook-renders" (
+    let
+      hook = hookOn.virtualisation.libvirtd.hooks.qemu.nixvm-follow or null;
+      text = if hook != null && hook ? text then hook.text else "";
+    in
+    hookOn.nixvm.layout.followHook
+    && hookOn.virtualisation.libvirtd.hooks.qemu ? nixvm-follow
+    && lib.hasInfix "prepare" text
+    && lib.hasInfix "nixvm-follow-headless-win" text
+    && lib.hasInfix "seat" text
+    && lib.hasInfix "starts on it as it is" text
+  ) (builtins.toJSON { followHook = hookOn.nixvm.layout.followHook; qemu = builtins.attrNames hookOn.virtualisation.libvirtd.hooks.qemu; config = hookOn.virtualisation.libvirtd.hooks.qemu.nixvm-follow or null; }))
+  (check "layout/follow-hook-default-off" (
+    !hookOff.nixvm.layout.followHook
+    && !(hookOff.virtualisation.libvirtd.hooks.qemu ? nixvm-follow)
+    && lib.attrNames hookOn.virtualisation.libvirtd.hooks.qemu == [ "nixvm-follow" ]
+  ) (builtins.toJSON { followHook = hookOff.nixvm.layout.followHook; qemu = builtins.attrNames hookOff.virtualisation.libvirtd.hooks.qemu; }))
 ]

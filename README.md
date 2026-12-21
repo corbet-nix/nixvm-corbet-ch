@@ -136,6 +136,7 @@ evaluation time:
 | `nixvm.layout.facts.update.keep` | `nullOr positive int` | `null` | Dated versions the retention keeps; `null`: nothing is pruned. |
 | `nixvm.layout.facts.update.host` | `nullOr str` | `null` | The one host the goldens are updated on; every other host a golden row lists receives it as a replica. `null`: each host its own. |
 | `nixvm.layout.facts.update.sendAs` | `nullOr str` | `null` | The account on the update host the replicas pull as (delegated `zfs send` of those goldens only). |
+| `nixvm.layout.followHook` | `bool` | `false` | The libvirt qemu `prepare` hook that starts each follow unit for the system domains named by the follow rows, before the domain opens its disk; a refusal is logged and never stops the start. Session domains are unaffected. |
 | `nixvm.layout.follow.user` | `nullOr str` | `null` | The account whose session runs the following clones' domains; it may start their follow units. Required when a clone follows on the host. |
 | `nixvm.layout.follow.saves` | `attrsOf (listOf str)` | `{ }` | Per `<purpose>/<os>`: files whose existence means a saved session of the disk's domain; the follow is refused while one exists. |
 | `nixvm.layout.replicaFrom` | `nullOr str` | `null` | The ssh destination of the update host; required on a host that receives a golden. |
@@ -399,7 +400,8 @@ groups are:
   host sees only its rows, the catalog omits runtime rows and marks goldens read-only,
   backup sources and mirrors are paired, udev lines are emitted per owned zvol, the
   pure library agrees with the module, the clones that follow, the replicas and the
-  update host's sources are derived with their units and polkit rule, and duplicate rows,
+  update host's sources are derived with their units and polkit rule, the opt-in
+  qemu follow hook renders for named domains and is absent by default, and duplicate rows,
   an owner on a filesystem, a clone without its golden or with a volsize, a base pin and
   an unknown update host are refused.
 
