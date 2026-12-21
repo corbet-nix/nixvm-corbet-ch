@@ -30,6 +30,8 @@ let
     ./check-host-only-swtpm-enabled-by-default.nix
     ./check-host-only-no-guest-apply-services.nix
     ./check-host-only-no-bridge-still-evaluates.nix
+    ./check-host-socket-activated-opt-in.nix
+    ./check-host-socket-activated-default-off.nix
     ./check-guests-need-a-host-fails-when-host-disabled.nix
     ./check-guest-required-no-disks-fails.nix
     ./check-guest-required-disk-source-unset-fails.nix

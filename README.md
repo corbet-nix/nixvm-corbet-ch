@@ -77,6 +77,7 @@ evaluation time:
 | `nixvm.host.storagePools.<name>.path` | `str` | required | Absolute directory the pool serves disk images from; it must already exist. |
 | `nixvm.host.storagePools.<name>.autostart` | `bool` | `true` | Whether libvirt starts the pool at libvirtd startup. |
 | `nixvm.host.storagePools.<name>.zvolBacked` | `bool` | `false` | Whether `path` sits on a filesystem backed by a ZFS zvol; on NixOS this enables the `nossd` mount-option assertion. |
+| `nixvm.host.socketActivated` | `bool` | `false` | Start libvirtd on first client connection instead of at boot (read-only and admin sockets wanted by `sockets.target`); do not enable on a host with autostarting guests. |
 | `nixvm.host.want` | `listOf attrs` | read-only, internal | Resolved catalogue entries consumed by a platform backend. |
 | `nixvm.host.archPackages` | `listOf str` | read-only | The stance as official-repo pacman names, empty when `enable` is false. |
 | `nixvm.host.aurPackages` | `listOf str` | read-only | Selections that live in the AUR rather than an official repo. |
@@ -359,7 +360,9 @@ The `eval-tests` marker derivation fails if any check in the suite fails. The su
 groups are:
 
 - **Host and guests** — the host-only and one-guest configurations evaluate to
-  `system.build.toplevel`; libvirtd and swtpm are enabled; guest apply units exist and
+  `system.build.toplevel`; libvirtd and swtpm are enabled; opt-in socket-activated libvirtd
+  removes the service from `multi-user.target` and wants the read-only and admin sockets
+  by `sockets.target` (default off leaves both untouched); guest apply units exist and
   are wanted by `multi-user.target`; the rendered XML contains the expected memory,
   vCPU, disk source, bridge, firmware, and clock offset; a guest with no disks, an
   unset disk source, or no host fails evaluation by name.

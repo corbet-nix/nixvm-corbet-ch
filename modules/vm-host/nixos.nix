@@ -148,5 +148,18 @@ in
         "L+ /var/lib/libvirt/libvirt.conf - - - - ${pkgs.writeText "nixvm-libvirt.conf" (resolve.aliasFileText cfg.remotes)}"
       ];
     })
+
+    (lib.mkIf (cfg.enable && cfg.socketActivated) {
+      # Socket-activated libvirtd only: no target pulls the service in.
+      # The service must be removed from multi-user.target (otherwise every
+      # activation restarts the daemon, which then idles out again), and the two
+      # extra sockets must be added to sockets.target -- nixpkgs only declares
+      # libvirtd.socket there; libvirtd-ro.socket and libvirtd-admin.socket were
+      # WantedBy=libvirtd.service alone, so without this they would not listen
+      # after a reboot until a read-write connection had started the daemon.
+      systemd.services.libvirtd.wantedBy = lib.mkForce [ ];
+      systemd.sockets.libvirtd-ro.wantedBy = [ "sockets.target" ];
+      systemd.sockets.libvirtd-admin.wantedBy = [ "sockets.target" ];
+    })
   ];
 }

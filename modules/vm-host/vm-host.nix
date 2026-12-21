@@ -223,6 +223,17 @@ in
       '';
     };
 
+    socketActivated = lib.mkEnableOption ''
+      socket-activated libvirtd (no boot-time start of the daemon). When enabled,
+      libvirtd starts on first client connection to its sockets and idles out
+      again afterwards; the read-only and admin sockets are wanted by
+      `sockets.target` so they listen without the service being pulled in at boot.
+      A host that defines autostarting guests must NOT enable this: guest
+      autostart happens when the daemon starts, so a daemon that only starts on
+      demand would not bring those guests up at boot. This is for a libvirt host
+      with no defining-starting need at boot -- see modules/vm-host/nixos.nix.
+    '';
+
     # ── Resolved outputs: what a backend, or a consumer's own reconciler, actually consumes ────
 
     want = lib.mkOption {
