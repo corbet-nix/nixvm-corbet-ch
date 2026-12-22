@@ -55,6 +55,23 @@ let
   };
   hostJson = builtins.fromJSON following.environment.etc."cwld/host.json".text;
   followUnit = following.systemd.services.cwld-follow;
+  eventsFile = "/var/lib/cwld/events.jsonl";
+  recording = withChange {
+    nixvm.cwld.follow = {
+      enable = true;
+      hostDriver = "amdgpu";
+      desktop.unit = "desktop-session.service";
+      events = {
+        file = eventsFile;
+        rotate = {
+          size = "10M";
+          keep = 5;
+        };
+      };
+    };
+  };
+  recordingJson = builtins.fromJSON recording.environment.etc."cwld/host.json".text;
+  rotateUnit = recording.systemd.services.cwld-events-rotate;
   rendered = withChange {
     nixvm.cwld.follow = {
       enable = true;
@@ -166,6 +183,27 @@ in
     (failsWith { nixvm.cwld.classes.ci.reset = "never"; }) "ephemeral + never must fail the build")
   (check "cwld/exec-outside-the-ci-class-is-refused"
     (failsWith { nixvm.cwld.classes.dev.exec = true; }) "exec on dev must fail the build")
+  (check "cwld/an-events-file-without-rotation-is-refused"
+    (failsWith {
+      nixvm.cwld.follow = {
+        enable = true;
+        hostDriver = "amdgpu";
+        desktop.unit = "desktop-session.service";
+        events.file = eventsFile;
+      };
+    }) "a file that only grows must fail the build")
+  (check "cwld/the-events-file-is-rotated-under-its-lock-when-written"
+    (recordingJson.events_file == eventsFile
+      && recording.systemd.paths.cwld-events-rotate.pathConfig.PathChanged == eventsFile
+      && lib.hasInfix "/bin/flock ${eventsFile}.lock " rotateUnit.serviceConfig.ExecStart
+      && lib.hasInfix "/bin/logrotate --state ${eventsFile}.rotated " rotateUnit.serviceConfig.ExecStart
+      && !(recording.systemd.timers ? cwld-events-rotate))
+    "unit: ${builtins.toJSON rotateUnit.serviceConfig}")
+  (check "cwld/without-an-events-file-nothing-is-rotated"
+    (!(following.systemd.paths ? cwld-events-rotate)
+      && !(following.systemd.services ? cwld-events-rotate)
+      && !(hostJson ? events_file))
+    "host.json: ${following.environment.etc."cwld/host.json".text}")
   (check "cwld/follow-is-off-unless-enabled"
     (!(on.systemd.services ? cwld-follow) && !(on.environment.etc ? "cwld/host.json"))
     "cwld.enable alone must not start the executor")

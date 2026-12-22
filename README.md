@@ -184,6 +184,10 @@ effective per-class value, applied with `mkDefault`.
 | `nixvm.cwld.follow.holderWaitSecs` | positive int | `60` | How long the hand-over waits for the card's holders to leave. |
 | `nixvm.cwld.follow.jobTimeoutSecs` | positive int | `120` | How long a systemd start or stop of the desktop session may take. |
 | `nixvm.cwld.follow.render` | `attrsOf anything` | `{ }` | Deployment data rendered as the host file's `render` section. |
+| `nixvm.cwld.follow.events.file` | `nullOr str` | `null` | Where `cwld follow` records the events of each plan; needs `events.rotate` and a cwld that knows `events_file`. |
+| `nixvm.cwld.follow.events.rotate` | `nullOr submodule` | `null` | Rotation of that file, run when it is written, by logrotate under `<file>.lock`; no timer. |
+| `nixvm.cwld.follow.events.rotate.size` | size (`k`, `M`, `G`) | required | The file is rotated once it has grown past this. |
+| `nixvm.cwld.follow.events.rotate.keep` | positive int | required | How many rotated files stay. |
 | `nixvm.cwld.follow.reconcile.enable` | `bool` | `false` | Run `cwld reconcile` on host-file changes and at boot. |
 | `nixvm.cwld.follow.argocdNamespace` | `str` | `"argocd"` | Argo CD namespace whose Applications own the GPU workloads. |
 | `nixvm.cwld.follow.kubeconfig` | `nullOr path` | `null` | `KUBECONFIG` for the GPU workloads' cluster; `null` means no pod tenants. |

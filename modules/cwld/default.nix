@@ -244,6 +244,40 @@ in
         '';
       };
 
+      events = {
+        file = mkOption {
+          # it is written into a unit's command line and logrotate's config, so no spaces or quotes
+          type = types.nullOr (types.strMatching "/[A-Za-z0-9._/-]*[A-Za-z0-9_-]");
+          default = null;
+          example = "/var/lib/cwld/events.jsonl";
+          description = "Where `cwld follow` records the events of each plan (needs a cwld that knows `events_file`: an older one refuses the host file). Null: no event lines.";
+        };
+        rotate = mkOption {
+          type = types.nullOr (
+            types.submodule {
+              options = {
+                size = mkOption {
+                  type = types.strMatching "[1-9][0-9]*[kMG]";
+                  example = "10M";
+                  description = "The events file is rotated once it has grown past this (logrotate's `size`).";
+                };
+                keep = mkOption {
+                  type = types.ints.positive;
+                  example = 5;
+                  description = "How many rotated files stay.";
+                };
+              };
+            }
+          );
+          default = null;
+          description = ''
+            Rotation of the events file, required where `events.file` is set; there are no default numbers.
+            Each write starts logrotate, which holds the lock the writers take turns through
+            (`<file>.lock`); `<file>.seq` and `<file>.lock` stay.
+          '';
+        };
+      };
+
       reconcile.enable = mkOption {
         type = types.bool;
         default = false;
@@ -559,6 +593,7 @@ in
             // lib.optionalAttrs i.hardStop { hard_stop = true; }
           ) f.instances;
         }
+        // lib.optionalAttrs (f.events.file != null) { events_file = f.events.file; }
         // lib.optionalAttrs (f.render != { }) { inherit (f) render; }
         // lib.optionalAttrs f.ladder.enable {
           ladder = {
@@ -578,9 +613,45 @@ in
             };
           };
         };
+        rotated = f.events.file != null && f.events.rotate != null;
       in
       {
+        assertions = [
+          {
+            assertion = f.events.file == null || f.events.rotate != null;
+            message = "nixvm.cwld.follow.events.file needs events.rotate: nothing else would keep the file from growing for ever";
+          }
+        ];
+
         environment.etc."cwld/host.json".text = builtins.toJSON hostFile;
+
+        # The events file is rotated when it has been written, by logrotate, under the writers' lock so that
+        # no line goes into a file that has just been moved away. Event-driven, no timer.
+        systemd.paths.cwld-events-rotate = lib.mkIf rotated {
+          wantedBy = [ "paths.target" ];
+          pathConfig.PathChanged = f.events.file;
+        };
+        systemd.services.cwld-events-rotate = lib.mkIf rotated {
+          description = "VM/GPU runtime: rotate the events file of cwld follow";
+          # one start per write: the start limit would fail the unit after a plan's burst of events
+          startLimitIntervalSec = 0;
+          unitConfig.ConditionPathExists = f.events.file;
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${pkgs.util-linux}/bin/flock ${f.events.file}.lock ${pkgs.logrotate}/bin/logrotate --state ${f.events.file}.rotated ${
+              pkgs.writeText "cwld-events-logrotate.conf" ''
+                "${f.events.file}" {
+                  size ${f.events.rotate.size}
+                  rotate ${toString f.events.rotate.keep}
+                  missingok
+                  nocreate
+                }
+              ''
+            }";
+            NoNewPrivileges = true;
+            PrivateTmp = true;
+          };
+        };
 
         # The reconcile: the declared instances drive the defined domains. A oneshot that stays
         # "active" so a switch restarts it exactly when its inputs (the host file) changed.
